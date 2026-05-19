@@ -37,6 +37,7 @@
         default = {
           type = "app";
           program = "${self.packages.${system}.default}/bin/tokenburn";
+          meta.description = "Local OpenAI Codex usage dashboard";
         };
       });
 
@@ -80,4 +81,3 @@
       );
     };
 }
-
