@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import sqlite3
+from collections import defaultdict
+from datetime import datetime, time as day_time, timedelta
+from pathlib import Path
+from typing import Any
+
+from .storage import open_cache
+
+
+PERIODS = ("today", "7d", "30d", "month", "all")
+
+
+def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
+    if period not in PERIODS:
+        raise ValueError(f"unknown period: {period}")
+
+    conn = open_cache(cache_path)
+    try:
+        cutoff = period_start(period)
+        sessions = session_rows(conn, cutoff)
+        tools = tool_rows(conn, cutoff)
+        shells = shell_rows(conn, cutoff)
+        turns = turn_rows(conn, cutoff)
+    finally:
+        conn.close()
+
+    return {
+        "period": period,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "totals": totals(sessions, tools, shells, turns),
+        "daily": grouped_sessions(sessions, lambda row: day_label(row["updated_at"] or row["started_at"])),
+        "projects": grouped_sessions(sessions, lambda row: row["project"] or "<unknown>"),
+        "task_types": grouped_sessions(sessions, lambda row: row["task_type"] or "unknown"),
+        "models": grouped_sessions(sessions, lambda row: row["model"] or row["model_provider"] or "<unknown>"),
+        "tools": tools,
+        "shell_commands": shells,
+        "performance": performance(turns, shells),
+    }
+
+
+def period_start(period: str) -> float:
+    now = datetime.now().astimezone()
+    if period == "all":
+        return 0.0
+    if period == "today":
+        return datetime.combine(now.date(), day_time.min, tzinfo=now.tzinfo).timestamp()
+    if period == "7d":
+        return (now - timedelta(days=7)).timestamp()
+    if period == "30d":
+        return (now - timedelta(days=30)).timestamp()
+    if period == "month":
+        return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+    raise ValueError(f"unknown period: {period}")
+
+
+def session_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        WITH event_totals AS (
+            SELECT
+                session_id,
+                SUM(delta_input_tokens) AS input_tokens,
+                SUM(delta_cached_input_tokens) AS cached_input_tokens,
+                SUM(delta_output_tokens) AS output_tokens,
+                SUM(delta_reasoning_output_tokens) AS reasoning_output_tokens,
+                SUM(delta_total_tokens) AS event_total_tokens
+            FROM token_events
+            GROUP BY session_id
+        )
+        SELECT
+            s.id,
+            s.project,
+            s.title,
+            s.task_type,
+            s.model,
+            s.model_provider,
+            s.started_at,
+            s.updated_at,
+            s.state_tokens,
+            COALESCE(e.input_tokens, 0) AS input_tokens,
+            COALESCE(e.cached_input_tokens, 0) AS cached_input_tokens,
+            COALESCE(e.output_tokens, 0) AS output_tokens,
+            COALESCE(e.reasoning_output_tokens, 0) AS reasoning_output_tokens,
+            COALESCE(e.event_total_tokens, 0) AS event_total_tokens
+        FROM sessions AS s
+        LEFT JOIN event_totals AS e ON e.session_id = s.id
+        WHERE COALESCE(s.updated_at, s.started_at, 0) >= ?
+        ORDER BY COALESCE(s.updated_at, s.started_at, 0) DESC
+    """
+    rows = []
+    for row in conn.execute(query, (cutoff,)):
+        item = dict(row)
+        item["total_tokens"] = max(int(item["state_tokens"] or 0), int(item["event_total_tokens"] or 0))
+        rows.append(item)
+    return rows
+
+
+def tool_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        SELECT
+            t.name,
+            COUNT(*) AS calls,
+            SUM(t.output_chars) AS output_chars,
+            SUM(t.output_tokens_est) AS output_tokens_est
+        FROM tool_calls AS t
+        JOIN sessions AS s ON s.id = t.session_id
+        WHERE COALESCE(t.ts, s.updated_at, s.started_at, 0) >= ?
+        GROUP BY t.name
+        ORDER BY calls DESC, output_tokens_est DESC
+        LIMIT 12
+    """
+    return [dict(row) for row in conn.execute(query, (cutoff,))]
+
+
+def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        SELECT
+            COALESCE(command_head, '<unknown>') AS command,
+            COUNT(*) AS calls,
+            SUM(COALESCE(duration_ms, 0)) AS duration_ms,
+            SUM(output_chars) AS output_chars,
+            SUM(output_tokens_est) AS output_tokens_est,
+            SUM(CASE WHEN exit_code IS NOT NULL AND exit_code != 0 THEN 1 ELSE 0 END) AS failures
+        FROM shell_commands AS c
+        JOIN sessions AS s ON s.id = c.session_id
+        WHERE COALESCE(c.ts, s.updated_at, s.started_at, 0) >= ?
+        GROUP BY COALESCE(command_head, '<unknown>')
+        ORDER BY calls DESC, output_tokens_est DESC
+        LIMIT 12
+    """
+    return [dict(row) for row in conn.execute(query, (cutoff,))]
+
+
+def turn_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        SELECT duration_ms, time_to_first_token_ms, status
+        FROM turns
+        WHERE COALESCE(completed_at, started_at, 0) >= ?
+    """
+    return [dict(row) for row in conn.execute(query, (cutoff,))]
+
+
+def totals(
+    sessions: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    shells: list[dict[str, Any]],
+    turns: list[dict[str, Any]],
+) -> dict[str, int]:
+    return {
+        "sessions": len(sessions),
+        "turns": len(turns),
+        "total_tokens": sum_int(sessions, "total_tokens"),
+        "input_tokens": sum_int(sessions, "input_tokens"),
+        "cached_input_tokens": sum_int(sessions, "cached_input_tokens"),
+        "output_tokens": sum_int(sessions, "output_tokens"),
+        "reasoning_output_tokens": sum_int(sessions, "reasoning_output_tokens"),
+        "tool_calls": sum_int(tools, "calls"),
+        "shell_commands": sum_int(shells, "calls"),
+        "shell_duration_ms": sum_int(shells, "duration_ms"),
+    }
+
+
+def grouped_sessions(
+    sessions: list[dict[str, Any]],
+    key_func: Any,
+    *,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = defaultdict(lambda: {"tokens": 0, "sessions": 0})
+    for row in sessions:
+        key = key_func(row)
+        groups[key]["name"] = key
+        groups[key]["tokens"] += int(row["total_tokens"] or 0)
+        groups[key]["sessions"] += 1
+    return sorted(groups.values(), key=lambda item: (-item["tokens"], item["name"]))[:limit]
+
+
+def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> dict[str, int]:
+    durations = [int(row["duration_ms"]) for row in turns if row.get("duration_ms") is not None]
+    ttft = [int(row["time_to_first_token_ms"]) for row in turns if row.get("time_to_first_token_ms") is not None]
+    return {
+        "completed_turns": sum(1 for row in turns if row.get("status") == "completed"),
+        "avg_turn_ms": average(durations),
+        "avg_time_to_first_token_ms": average(ttft),
+        "shell_duration_ms": sum_int(shells, "duration_ms"),
+        "failed_shell_commands": sum_int(shells, "failures"),
+    }
+
+
+def day_label(timestamp: float | None) -> str:
+    if not timestamp:
+        return "<unknown>"
+    return datetime.fromtimestamp(timestamp).strftime("%m-%d")
+
+
+def average(values: list[int]) -> int:
+    return int(sum(values) / len(values)) if values else 0
+
+
+def sum_int(rows: list[dict[str, Any]], key: str) -> int:
+    return sum(int(row.get(key) or 0) for row in rows)
+

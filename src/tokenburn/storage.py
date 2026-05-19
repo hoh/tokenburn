@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+
+SCHEMA = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS file_state (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    offset INTEGER NOT NULL,
+    line_no INTEGER NOT NULL,
+    session_id TEXT,
+    turn_id TEXT,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    source_path TEXT UNIQUE NOT NULL,
+    started_at REAL,
+    updated_at REAL,
+    project TEXT,
+    title TEXT,
+    task_type TEXT,
+    model TEXT,
+    model_provider TEXT,
+    cli_version TEXT,
+    source TEXT,
+    reasoning_effort TEXT,
+    state_tokens INTEGER NOT NULL DEFAULT 0,
+    last_agent_message_chars INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS turns (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    started_at REAL,
+    completed_at REAL,
+    duration_ms INTEGER,
+    time_to_first_token_ms INTEGER,
+    status TEXT,
+    FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS token_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    source_path TEXT NOT NULL,
+    line_no INTEGER NOT NULL,
+    ts REAL,
+    input_tokens INTEGER NOT NULL,
+    cached_input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    reasoning_output_tokens INTEGER NOT NULL,
+    total_tokens INTEGER NOT NULL,
+    delta_input_tokens INTEGER NOT NULL,
+    delta_cached_input_tokens INTEGER NOT NULL,
+    delta_output_tokens INTEGER NOT NULL,
+    delta_reasoning_output_tokens INTEGER NOT NULL,
+    delta_total_tokens INTEGER NOT NULL,
+    UNIQUE(source_path, line_no),
+    FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+    session_id TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    turn_id TEXT,
+    ts REAL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT,
+    input_chars INTEGER NOT NULL DEFAULT 0,
+    output_chars INTEGER NOT NULL DEFAULT 0,
+    output_tokens_est INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session_id, call_id, kind),
+    FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS shell_commands (
+    session_id TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    turn_id TEXT,
+    ts REAL,
+    cwd TEXT,
+    command TEXT,
+    command_head TEXT,
+    status TEXT,
+    exit_code INTEGER,
+    duration_ms INTEGER,
+    output_chars INTEGER NOT NULL DEFAULT 0,
+    output_tokens_est INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session_id, call_id),
+    FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at);
+CREATE INDEX IF NOT EXISTS idx_token_events_ts ON token_events(ts);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(name);
+CREATE INDEX IF NOT EXISTS idx_shell_commands_head ON shell_commands(command_head);
+"""
+
+
+def open_cache(path: Path) -> sqlite3.Connection:
+    """Open the local cache and create tables before any reader can query it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def reset_file(conn: sqlite3.Connection, path: Path) -> None:
+    """Drop rows derived from one rollout when Codex rewrites or truncates it."""
+    source_path = str(path)
+    conn.execute("DELETE FROM token_events WHERE source_path = ?", (source_path,))
+    conn.execute("DELETE FROM tool_calls WHERE source_path = ?", (source_path,))
+    conn.execute("DELETE FROM shell_commands WHERE source_path = ?", (source_path,))
+    conn.execute("DELETE FROM turns WHERE source_path = ?", (source_path,))
+    conn.execute("DELETE FROM sessions WHERE source_path = ?", (source_path,))
+    conn.execute("DELETE FROM file_state WHERE path = ?", (source_path,))
+

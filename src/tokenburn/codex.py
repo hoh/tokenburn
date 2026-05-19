@@ -1,0 +1,680 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .classify import classify_task
+from .paths import codex_home as default_codex_home
+from .storage import open_cache, reset_file
+
+
+ROLLUP_ID = re.compile(
+    r"rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$"
+)
+
+
+@dataclass(frozen=True)
+class ThreadMeta:
+    id: str
+    path: Path
+    created_at: float | None = None
+    updated_at: float | None = None
+    project: str | None = None
+    title: str | None = None
+    model: str | None = None
+    model_provider: str | None = None
+    cli_version: str | None = None
+    source: str | None = None
+    reasoning_effort: str | None = None
+    tokens_used: int = 0
+
+
+@dataclass(frozen=True)
+class IngestStats:
+    files_seen: int = 0
+    files_changed: int = 0
+    lines_read: int = 0
+    sessions_seen: int = 0
+
+
+def ingest(
+    cache_path: Path,
+    codex_home: Path | None = None,
+    state_db: Path | None = None,
+) -> IngestStats:
+    """Refresh the cache from Codex's append-only local session records."""
+    home = (codex_home or default_codex_home()).expanduser()
+    db_path = (state_db or home / "state_5.sqlite").expanduser()
+    thread_meta = load_thread_meta(db_path)
+    files = sorted(candidate_session_files(home, thread_meta.values()))
+
+    stats = IngestStats(files_seen=len(files), sessions_seen=len(thread_meta))
+    conn = open_cache(cache_path)
+    try:
+        with conn:
+            for meta in thread_meta.values():
+                if meta.path.exists():
+                    upsert_session(conn, meta)
+
+            changed = 0
+            lines = 0
+            for path in files:
+                file_lines = process_session_file(conn, path, thread_meta.get(str(path)))
+                if file_lines:
+                    changed += 1
+                    lines += file_lines
+            stats = IngestStats(
+                files_seen=len(files),
+                files_changed=changed,
+                lines_read=lines,
+                sessions_seen=len(thread_meta),
+            )
+    finally:
+        conn.close()
+    return stats
+
+
+def load_thread_meta(state_db: Path) -> dict[str, ThreadMeta]:
+    if not state_db.exists():
+        return {}
+
+    query = """
+        SELECT id, rollout_path, created_at, updated_at, cwd, title, model,
+               model_provider, cli_version, source, reasoning_effort, tokens_used
+        FROM threads
+        WHERE rollout_path IS NOT NULL AND rollout_path != ''
+    """
+    try:
+        conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(query).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        try:
+            conn.close()
+        except UnboundLocalError:
+            pass
+
+    meta = {}
+    for row in rows:
+        path = Path(row["rollout_path"]).expanduser()
+        item = ThreadMeta(
+            id=row["id"],
+            path=path,
+            created_at=to_epoch(row["created_at"]),
+            updated_at=to_epoch(row["updated_at"]),
+            project=row["cwd"],
+            title=row["title"],
+            model=row["model"],
+            model_provider=row["model_provider"],
+            cli_version=row["cli_version"],
+            source=row["source"],
+            reasoning_effort=row["reasoning_effort"],
+            tokens_used=int(row["tokens_used"] or 0),
+        )
+        meta[str(path)] = item
+    return meta
+
+
+def candidate_session_files(home: Path, metas: Any) -> set[Path]:
+    paths = {meta.path for meta in metas if meta.path.exists()}
+    sessions = home / "sessions"
+    if sessions.exists():
+        paths.update(sessions.glob("**/*.jsonl"))
+    return paths
+
+
+def process_session_file(
+    conn: sqlite3.Connection,
+    path: Path,
+    meta: ThreadMeta | None = None,
+) -> int:
+    stat = path.stat()
+    row = conn.execute("SELECT * FROM file_state WHERE path = ?", (str(path),)).fetchone()
+    if row and row["size"] == stat.st_size and row["mtime_ns"] == stat.st_mtime_ns:
+        return 0
+
+    offset = int(row["offset"]) if row else 0
+    line_no = int(row["line_no"]) if row else 0
+    session_id = (meta.id if meta else None) or (row["session_id"] if row else None) or guess_session_id(path)
+    turn_id = row["turn_id"] if row else None
+
+    if row and stat.st_size < offset:
+        reset_file(conn, path)
+        offset = 0
+        line_no = 0
+        turn_id = None
+
+    if session_id and not meta:
+        upsert_session(
+            conn,
+            ThreadMeta(id=session_id, path=path, created_at=to_epoch_from_file(path), updated_at=stat.st_mtime),
+        )
+    elif meta:
+        upsert_session(conn, meta)
+
+    lines_read = 0
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        for raw in handle:
+            line_no += 1
+            lines_read += 1
+            try:
+                item = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+
+            payload = item.get("payload") or {}
+            event_ts = to_epoch(item.get("timestamp"))
+            top_type = item.get("type")
+            payload_type = payload.get("type")
+
+            if top_type == "session_meta":
+                session_id = payload.get("id") or session_id
+                upsert_session_from_payload(conn, path, payload, stat.st_mtime)
+                continue
+
+            if not session_id:
+                continue
+
+            if top_type == "turn_context":
+                turn_id = payload.get("turn_id") or turn_id
+                update_session_context(conn, session_id, payload)
+                continue
+
+            if payload_type == "task_started":
+                turn_id = payload.get("turn_id") or turn_id
+                upsert_turn(conn, session_id, path, turn_id, started_at=to_epoch(payload.get("started_at")))
+            elif payload_type in {"task_complete", "turn_aborted"}:
+                turn_id = payload.get("turn_id") or turn_id
+                upsert_turn(
+                    conn,
+                    session_id,
+                    path,
+                    turn_id,
+                    completed_at=to_epoch(payload.get("completed_at")),
+                    duration_ms=payload.get("duration_ms"),
+                    time_to_first_token_ms=payload.get("time_to_first_token_ms"),
+                    status="completed" if payload_type == "task_complete" else payload.get("reason", "aborted"),
+                )
+                if payload_type == "task_complete":
+                    update_last_message_chars(conn, session_id, payload.get("last_agent_message"))
+            elif payload_type == "agent_message":
+                update_last_message_chars(conn, session_id, payload.get("message"))
+            elif payload_type == "token_count":
+                record_token_count(conn, session_id, turn_id, path, line_no, event_ts, payload.get("info"))
+            elif payload_type in {"function_call", "custom_tool_call"}:
+                name = str(payload.get("name") or "unknown")
+                call_id = str(payload.get("call_id") or f"{line_no}:{name}")
+                kind = "custom" if payload_type == "custom_tool_call" else "function"
+                raw_input = payload.get("input") if kind == "custom" else payload.get("arguments")
+                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, name, kind, raw_input)
+                if name == "exec_command":
+                    record_shell_start(conn, session_id, turn_id, path, event_ts, call_id, raw_input)
+            elif payload_type in {"function_call_output", "custom_tool_call_output"}:
+                kind = "custom" if payload_type == "custom_tool_call_output" else "function"
+                update_tool_output(conn, session_id, str(payload.get("call_id")), kind, payload.get("output"))
+            elif payload_type == "exec_command_end":
+                record_shell_end(conn, session_id, path, payload, event_ts)
+            elif payload_type == "patch_apply_end":
+                call_id = str(payload.get("call_id") or f"{line_no}:apply_patch")
+                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, "apply_patch", "custom", "")
+                update_tool_output(conn, session_id, call_id, "custom", payload.get("stdout") or payload.get("stderr"))
+            elif payload_type == "web_search_end":
+                call_id = str(payload.get("call_id") or f"{line_no}:web_search")
+                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, "web_search", "function", "")
+            elif payload_type == "view_image_tool_call":
+                call_id = str(payload.get("call_id") or f"{line_no}:view_image")
+                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, "view_image", "function", "")
+
+    conn.execute(
+        """
+        INSERT INTO file_state(path, size, mtime_ns, offset, line_no, session_id, turn_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(path) DO UPDATE SET
+            size = excluded.size,
+            mtime_ns = excluded.mtime_ns,
+            offset = excluded.offset,
+            line_no = excluded.line_no,
+            session_id = excluded.session_id,
+            turn_id = excluded.turn_id,
+            updated_at = excluded.updated_at
+        """,
+        (str(path), stat.st_size, stat.st_mtime_ns, stat.st_size, line_no, session_id, turn_id, time.time()),
+    )
+    if session_id:
+        refresh_task_type(conn, session_id)
+    return lines_read
+
+
+def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> None:
+    conn.execute(
+        """
+        INSERT INTO sessions(
+            id, source_path, started_at, updated_at, project, title, task_type,
+            model, model_provider, cli_version, source, reasoning_effort, state_tokens
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            source_path = excluded.source_path,
+            started_at = COALESCE(excluded.started_at, sessions.started_at),
+            updated_at = COALESCE(excluded.updated_at, sessions.updated_at),
+            project = COALESCE(excluded.project, sessions.project),
+            title = COALESCE(excluded.title, sessions.title),
+            model = COALESCE(excluded.model, sessions.model),
+            model_provider = COALESCE(excluded.model_provider, sessions.model_provider),
+            cli_version = COALESCE(excluded.cli_version, sessions.cli_version),
+            source = COALESCE(excluded.source, sessions.source),
+            reasoning_effort = COALESCE(excluded.reasoning_effort, sessions.reasoning_effort),
+            state_tokens = MAX(excluded.state_tokens, sessions.state_tokens)
+        """,
+        (
+            meta.id,
+            str(meta.path),
+            meta.created_at,
+            meta.updated_at,
+            meta.project,
+            meta.title,
+            classify_task(meta.title),
+            meta.model,
+            meta.model_provider,
+            meta.cli_version,
+            meta.source,
+            meta.reasoning_effort,
+            meta.tokens_used,
+        ),
+    )
+
+
+def upsert_session_from_payload(
+    conn: sqlite3.Connection,
+    path: Path,
+    payload: dict[str, Any],
+    fallback_updated_at: float,
+) -> None:
+    session_id = str(payload.get("id") or guess_session_id(path))
+    upsert_session(
+        conn,
+        ThreadMeta(
+            id=session_id,
+            path=path,
+            created_at=to_epoch(payload.get("timestamp")),
+            updated_at=fallback_updated_at,
+            project=payload.get("cwd"),
+            model_provider=payload.get("model_provider"),
+            cli_version=payload.get("cli_version"),
+            source=payload.get("source"),
+        ),
+    )
+
+
+def update_session_context(conn: sqlite3.Connection, session_id: str, payload: dict[str, Any]) -> None:
+    conn.execute(
+        """
+        UPDATE sessions
+        SET project = COALESCE(?, project),
+            model = COALESCE(?, model),
+            reasoning_effort = COALESCE(?, reasoning_effort)
+        WHERE id = ?
+        """,
+        (payload.get("cwd"), payload.get("model"), payload.get("effort"), session_id),
+    )
+
+
+def upsert_turn(
+    conn: sqlite3.Connection,
+    session_id: str,
+    path: Path,
+    turn_id: str | None,
+    *,
+    started_at: float | None = None,
+    completed_at: float | None = None,
+    duration_ms: int | None = None,
+    time_to_first_token_ms: int | None = None,
+    status: str | None = None,
+) -> None:
+    if not turn_id:
+        return
+    conn.execute(
+        """
+        INSERT INTO turns(
+            id, session_id, source_path, started_at, completed_at,
+            duration_ms, time_to_first_token_ms, status
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            started_at = COALESCE(excluded.started_at, turns.started_at),
+            completed_at = COALESCE(excluded.completed_at, turns.completed_at),
+            duration_ms = COALESCE(excluded.duration_ms, turns.duration_ms),
+            time_to_first_token_ms = COALESCE(excluded.time_to_first_token_ms, turns.time_to_first_token_ms),
+            status = COALESCE(excluded.status, turns.status)
+        """,
+        (
+            turn_id,
+            session_id,
+            str(path),
+            started_at,
+            completed_at,
+            duration_ms,
+            time_to_first_token_ms,
+            status,
+        ),
+    )
+
+
+def record_token_count(
+    conn: sqlite3.Connection,
+    session_id: str,
+    turn_id: str | None,
+    path: Path,
+    line_no: int,
+    ts: float | None,
+    info: dict[str, Any] | None,
+) -> None:
+    if not info:
+        return
+    totals = info.get("total_token_usage") or info.get("last_token_usage") or {}
+    current = {
+        "input_tokens": int(totals.get("input_tokens") or 0),
+        "cached_input_tokens": int(totals.get("cached_input_tokens") or 0),
+        "output_tokens": int(totals.get("output_tokens") or 0),
+        "reasoning_output_tokens": int(totals.get("reasoning_output_tokens") or 0),
+        "total_tokens": int(totals.get("total_tokens") or 0),
+    }
+    previous = previous_token_totals(conn, session_id, turn_id)
+    delta = {key: max(0, value - previous.get(key, 0)) for key, value in current.items()}
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO token_events(
+            session_id, turn_id, source_path, line_no, ts,
+            input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens,
+            delta_input_tokens, delta_cached_input_tokens, delta_output_tokens,
+            delta_reasoning_output_tokens, delta_total_tokens
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            session_id,
+            turn_id,
+            str(path),
+            line_no,
+            ts,
+            current["input_tokens"],
+            current["cached_input_tokens"],
+            current["output_tokens"],
+            current["reasoning_output_tokens"],
+            current["total_tokens"],
+            delta["input_tokens"],
+            delta["cached_input_tokens"],
+            delta["output_tokens"],
+            delta["reasoning_output_tokens"],
+            delta["total_tokens"],
+        ),
+    )
+
+
+def previous_token_totals(conn: sqlite3.Connection, session_id: str, turn_id: str | None) -> dict[str, int]:
+    if turn_id is None:
+        row = conn.execute(
+            """
+            SELECT input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens
+            FROM token_events
+            WHERE session_id = ? AND turn_id IS NULL
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens
+            FROM token_events
+            WHERE session_id = ? AND turn_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (session_id, turn_id),
+        ).fetchone()
+    return dict(row) if row else {}
+
+
+def record_tool_call(
+    conn: sqlite3.Connection,
+    session_id: str,
+    turn_id: str | None,
+    path: Path,
+    ts: float | None,
+    call_id: str,
+    name: str,
+    kind: str,
+    raw_input: Any,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO tool_calls(session_id, call_id, source_path, turn_id, ts, name, kind, status, input_chars)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, call_id, kind) DO UPDATE SET
+            turn_id = COALESCE(excluded.turn_id, tool_calls.turn_id),
+            ts = COALESCE(excluded.ts, tool_calls.ts),
+            name = excluded.name,
+            status = COALESCE(excluded.status, tool_calls.status),
+            input_chars = MAX(excluded.input_chars, tool_calls.input_chars)
+        """,
+        (session_id, call_id, str(path), turn_id, ts, name, kind, "started", text_len(raw_input)),
+    )
+    refresh_task_type(conn, session_id)
+
+
+def update_tool_output(
+    conn: sqlite3.Connection,
+    session_id: str,
+    call_id: str,
+    kind: str,
+    output: Any,
+) -> None:
+    output_chars = text_len(output)
+    conn.execute(
+        """
+        UPDATE tool_calls
+        SET status = 'completed',
+            output_chars = MAX(output_chars, ?),
+            output_tokens_est = MAX(output_tokens_est, ?)
+        WHERE session_id = ? AND call_id = ? AND kind = ?
+        """,
+        (output_chars, estimate_tokens(output_chars), session_id, call_id, kind),
+    )
+
+
+def record_shell_start(
+    conn: sqlite3.Connection,
+    session_id: str,
+    turn_id: str | None,
+    path: Path,
+    ts: float | None,
+    call_id: str,
+    raw_input: Any,
+) -> None:
+    command = command_from_arguments(raw_input)
+    conn.execute(
+        """
+        INSERT INTO shell_commands(session_id, call_id, source_path, turn_id, ts, command, command_head, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, call_id) DO UPDATE SET
+            turn_id = COALESCE(excluded.turn_id, shell_commands.turn_id),
+            ts = COALESCE(excluded.ts, shell_commands.ts),
+            command = COALESCE(excluded.command, shell_commands.command),
+            command_head = COALESCE(excluded.command_head, shell_commands.command_head),
+            status = COALESCE(excluded.status, shell_commands.status)
+        """,
+        (session_id, call_id, str(path), turn_id, ts, command, command_head(command), "started"),
+    )
+
+
+def record_shell_end(
+    conn: sqlite3.Connection,
+    session_id: str,
+    path: Path,
+    payload: dict[str, Any],
+    ts: float | None,
+) -> None:
+    call_id = str(payload.get("call_id") or "")
+    command = command_from_end_event(payload) or None
+    output_chars = text_len(payload.get("aggregated_output")) + text_len(payload.get("stdout")) + text_len(payload.get("stderr"))
+    duration_ms = duration_to_ms(payload.get("duration"))
+    conn.execute(
+        """
+        INSERT INTO shell_commands(
+            session_id, call_id, source_path, turn_id, ts, cwd, command, command_head,
+            status, exit_code, duration_ms, output_chars, output_tokens_est
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, call_id) DO UPDATE SET
+            cwd = COALESCE(excluded.cwd, shell_commands.cwd),
+            command = COALESCE(excluded.command, shell_commands.command),
+            command_head = COALESCE(excluded.command_head, shell_commands.command_head),
+            status = COALESCE(excluded.status, shell_commands.status),
+            exit_code = COALESCE(excluded.exit_code, shell_commands.exit_code),
+            duration_ms = COALESCE(excluded.duration_ms, shell_commands.duration_ms),
+            output_chars = MAX(excluded.output_chars, shell_commands.output_chars),
+            output_tokens_est = MAX(excluded.output_tokens_est, shell_commands.output_tokens_est)
+        """,
+        (
+            session_id,
+            call_id,
+            str(path),
+            payload.get("turn_id"),
+            ts,
+            payload.get("cwd"),
+            command,
+            command_head(command),
+            payload.get("status"),
+            payload.get("exit_code"),
+            duration_ms,
+            output_chars,
+            estimate_tokens(output_chars),
+        ),
+    )
+    update_tool_output(conn, session_id, call_id, "function", payload.get("aggregated_output"))
+
+
+def update_last_message_chars(conn: sqlite3.Connection, session_id: str, message: Any) -> None:
+    conn.execute(
+        "UPDATE sessions SET last_agent_message_chars = MAX(last_agent_message_chars, ?) WHERE id = ?",
+        (text_len(message), session_id),
+    )
+
+
+def refresh_task_type(conn: sqlite3.Connection, session_id: str) -> None:
+    session = conn.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    if not session:
+        return
+    rows = conn.execute(
+        "SELECT name, COUNT(*) AS count FROM tool_calls WHERE session_id = ? GROUP BY name",
+        (session_id,),
+    ).fetchall()
+    conn.execute(
+        "UPDATE sessions SET task_type = ? WHERE id = ?",
+        (classify_task(session["title"], {row["name"]: row["count"] for row in rows}), session_id),
+    )
+
+
+def guess_session_id(path: Path) -> str:
+    match = ROLLUP_ID.search(path.name)
+    if match:
+        return match.group(1)
+    return path.stem
+
+
+def to_epoch(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, int | float):
+        number = float(value)
+        return number / 1000 if number > 10_000_000_000 else number
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def to_epoch_from_file(path: Path) -> float | None:
+    match = re.match(r"rollout-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-", path.name)
+    if not match:
+        return None
+    date, hour, minute, second = match.groups()
+    return datetime.fromisoformat(f"{date}T{hour}:{minute}:{second}+00:00").timestamp()
+
+
+def text_len(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value)
+    return len(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
+def estimate_tokens(chars: int) -> int:
+    # Four characters per token is crude, but useful for ranking tool-output pressure.
+    return (max(chars, 0) + 3) // 4
+
+
+def command_from_arguments(raw_input: Any) -> str | None:
+    if isinstance(raw_input, str):
+        try:
+            parsed = json.loads(raw_input)
+        except json.JSONDecodeError:
+            return raw_input
+    elif isinstance(raw_input, dict):
+        parsed = raw_input
+    else:
+        return None
+    command = parsed.get("cmd") or parsed.get("command")
+    if isinstance(command, list):
+        return " ".join(map(str, command))
+    return command if isinstance(command, str) else None
+
+
+def command_from_end_event(payload: dict[str, Any]) -> str | None:
+    parsed_cmd = payload.get("parsed_cmd") or []
+    if parsed_cmd and isinstance(parsed_cmd[0], dict) and parsed_cmd[0].get("cmd"):
+        return str(parsed_cmd[0]["cmd"])
+    command = payload.get("command")
+    if isinstance(command, list):
+        return " ".join(map(str, command))
+    return command if isinstance(command, str) else None
+
+
+def command_head(command: str | None) -> str | None:
+    if not command:
+        return None
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        parts = command.split()
+    if not parts:
+        return None
+    return os.path.basename(parts[0])
+
+
+def duration_to_ms(duration: Any) -> int | None:
+    if not isinstance(duration, dict):
+        return None
+    return int(duration.get("secs") or 0) * 1000 + int((duration.get("nanos") or 0) / 1_000_000)
+
