@@ -266,6 +266,7 @@ def list_panel(
     table.add_column("in", justify="right", style="blue")
     table.add_column("out", justify="right", style="green")
     table.add_column("price", justify="right", style="yellow")
+    table.add_column("duration", justify="right", style="magenta")
     table.add_column(count_name, justify="right")
     max_value = max((int(row.get("tokens") or 0) for row in rows), default=0)
     for row in rows:
@@ -275,10 +276,11 @@ def list_panel(
             fmt(row.get("input_tokens") or 0),
             fmt(row.get("output_tokens") or 0),
             usd(row.get("estimated_total_usd") or 0),
+            duration(row.get("duration_ms") or 0),
             fmt(row.get(count_name) or 0),
         )
     if not rows:
-        table.add_row(Text("No Codex data for this period", style="dim"), "", "", "")
+        table.add_row(Text("No Codex data for this period", style="dim"), "", "", "", "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
@@ -342,6 +344,19 @@ def ms(value: Any) -> str:
     if number >= 1000:
         return f"{number / 1000:.1f}s"
     return f"{number}ms"
+
+
+def duration(value: Any) -> str:
+    seconds = int(value or 0) // 1000
+    if seconds < 1:
+        return ms(value)
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m"
 
 
 def usd(value: Any) -> str:

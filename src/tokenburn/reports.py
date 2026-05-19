@@ -70,6 +70,13 @@ def session_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]
                 SUM(delta_total_tokens) AS event_total_tokens
             FROM token_events
             GROUP BY session_id
+        ),
+        turn_totals AS (
+            SELECT
+                session_id,
+                SUM(COALESCE(duration_ms, 0)) AS duration_ms
+            FROM turns
+            GROUP BY session_id
         )
         SELECT
             s.id,
@@ -85,9 +92,11 @@ def session_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]
             COALESCE(e.cached_input_tokens, 0) AS cached_input_tokens,
             COALESCE(e.output_tokens, 0) AS output_tokens,
             COALESCE(e.reasoning_output_tokens, 0) AS reasoning_output_tokens,
-            COALESCE(e.event_total_tokens, 0) AS event_total_tokens
+            COALESCE(e.event_total_tokens, 0) AS event_total_tokens,
+            COALESCE(t.duration_ms, 0) AS duration_ms
         FROM sessions AS s
         LEFT JOIN event_totals AS e ON e.session_id = s.id
+        LEFT JOIN turn_totals AS t ON t.session_id = s.id
         WHERE COALESCE(s.updated_at, s.started_at, 0) >= ?
         ORDER BY COALESCE(s.updated_at, s.started_at, 0) DESC
     """
@@ -196,6 +205,7 @@ def grouped_sessions(
             "input_tokens": 0,
             "output_tokens": 0,
             "estimated_total_usd": 0.0,
+            "duration_ms": 0,
             "sessions": 0,
         }
     )
@@ -207,6 +217,7 @@ def grouped_sessions(
         groups[key]["input_tokens"] += int(row["input_tokens"] or 0)
         groups[key]["output_tokens"] += int(row["output_tokens"] or 0)
         groups[key]["estimated_total_usd"] += price["total_usd"] if price else 0
+        groups[key]["duration_ms"] += int(row["duration_ms"] or 0)
         groups[key]["sessions"] += 1
     for row in groups.values():
         row["estimated_total_usd"] = round(row["estimated_total_usd"], 6)
