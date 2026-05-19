@@ -20,8 +20,8 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
     try:
         cutoff = period_start(period)
         sessions = session_rows(conn, cutoff)
-        tools = tool_rows(conn, cutoff)
-        shells = shell_rows(conn, cutoff)
+        all_tools = tool_rows(conn, cutoff)
+        all_shells = shell_rows(conn, cutoff)
         turns = turn_rows(conn, cutoff)
     finally:
         conn.close()
@@ -29,14 +29,14 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
     return {
         "period": period,
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "totals": totals(sessions, tools, shells, turns),
+        "totals": totals(sessions, all_tools, all_shells, turns),
         "daily": grouped_sessions(sessions, lambda row: day_label(row["updated_at"] or row["started_at"])),
         "projects": grouped_sessions(sessions, lambda row: row["project"] or "<unknown>"),
         "task_types": grouped_sessions(sessions, lambda row: row["task_type"] or "unknown"),
         "models": grouped_sessions(sessions, lambda row: row["model"] or row["model_provider"] or "<unknown>"),
-        "tools": tools,
-        "shell_commands": shells,
-        "performance": performance(turns, shells),
+        "tools": all_tools[:12],
+        "shell_commands": all_shells[:12],
+        "performance": performance(turns, all_shells),
     }
 
 
@@ -108,7 +108,6 @@ def tool_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
         WHERE COALESCE(t.ts, s.updated_at, s.started_at, 0) >= ?
         GROUP BY t.name
         ORDER BY calls DESC, output_tokens_est DESC
-        LIMIT 12
     """
     return [dict(row) for row in conn.execute(query, (cutoff,))]
 
@@ -127,7 +126,6 @@ def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
         WHERE COALESCE(c.ts, s.updated_at, s.started_at, 0) >= ?
         GROUP BY COALESCE(command_head, '<unknown>')
         ORDER BY calls DESC, output_tokens_est DESC
-        LIMIT 12
     """
     return [dict(row) for row in conn.execute(query, (cutoff,))]
 
@@ -200,4 +198,3 @@ def average(values: list[int]) -> int:
 
 def sum_int(rows: list[dict[str, Any]], key: str) -> int:
     return sum(int(row.get(key) or 0) for row in rows)
-

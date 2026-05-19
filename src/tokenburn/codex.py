@@ -668,13 +668,19 @@ def command_head(command: str | None) -> str | None:
         parts = shlex.split(command)
     except ValueError:
         parts = command.split()
+    while parts and is_env_assignment(parts[0]):
+        parts.pop(0)
     if not parts:
         return None
     return os.path.basename(parts[0])
+
+
+def is_env_assignment(part: str) -> bool:
+    name, separator, value = part.partition("=")
+    return bool(separator and name and value and name.replace("_", "").isalnum() and not name[0].isdigit())
 
 
 def duration_to_ms(duration: Any) -> int | None:
     if not isinstance(duration, dict):
         return None
     return int(duration.get("secs") or 0) * 1000 + int((duration.get("nanos") or 0) / 1_000_000)
-

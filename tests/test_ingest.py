@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tokenburn.codex import ingest
+from tokenburn.codex import command_head, ingest
 from tokenburn.reports import snapshot
 
 
@@ -88,6 +88,36 @@ def test_cli_json_report(tmp_path: Path) -> None:
     data = json.loads(result.stdout)
     assert data["totals"]["total_tokens"] == 88
     assert data["projects"][0]["name"] == "/tmp/project"
+
+
+def test_summary_counts_all_tools_even_when_display_is_limited(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    rows = base_events(total_tokens=0)
+    for index in range(13):
+        rows.insert(
+            3,
+            event(
+                "response_item",
+                {
+                    "type": "function_call",
+                    "call_id": f"call-extra-{index}",
+                    "name": f"tool_{index:02d}",
+                    "arguments": "{}",
+                },
+            ),
+        )
+    write_jsonl(rollout_path(codex_home), rows)
+
+    cache = tmp_path / "cache.sqlite"
+    ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert data["totals"]["tool_calls"] == 14
+    assert len(data["tools"]) == 12
+
+
+def test_command_head_skips_environment_assignments() -> None:
+    assert command_head("PYTHONPATH=src python3 -m tokenburn") == "python3"
 
 
 def rollout_path(codex_home: Path) -> Path:
