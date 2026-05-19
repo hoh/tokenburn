@@ -23,6 +23,19 @@ PERIOD_LABELS = {
     "all": "All",
 }
 
+SESSION_PANELS = (
+    ("daily", "Daily Activity", "daily", "blue", "bright_blue"),
+    ("projects", "By Project", "projects", "green", "green"),
+    ("task-types", "By Task Type", "task_types", "yellow", "yellow"),
+    ("models", "By Model", "models", "magenta", "magenta"),
+)
+
+ACTIVITY_PANELS = (
+    ("tools", "Core Tools", "tools", "cyan", "cyan", False),
+    ("shells", "Shell Commands", "shell_commands", "bright_red", "bright_red", True),
+    ("mcp", "MCP Servers", "mcp_servers", "magenta", "magenta", False),
+)
+
 
 class TokenBurnApp(App[None]):
     CSS = """
@@ -155,49 +168,23 @@ def render(data: dict[str, Any], width: int | None = None) -> Group:
 
 
 def renderables(data: dict[str, Any]) -> dict[str, Any]:
-    return {
+    parts = {
         "tabs": tabs(data["period"]),
         "summary": summary_panel(data),
-        "daily": list_panel(
-            "Daily Activity",
-            data["daily"],
-            count_name="sessions",
-            border="blue",
-            bar="bright_blue",
-        ),
-        "projects": list_panel(
-            "By Project",
-            data["projects"],
-            count_name="sessions",
-            border="green",
-            bar="green",
-        ),
-        "task-types": list_panel(
-            "By Task Type",
-            data["task_types"],
-            count_name="sessions",
-            border="yellow",
-            bar="yellow",
-        ),
-        "models": list_panel(
-            "By Model",
-            data["models"],
-            count_name="sessions",
-            border="magenta",
-            bar="magenta",
-        ),
-        "tools": activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan", bar="cyan"),
-        "shells": activity_panel(
-            "Shell Commands",
-            data["shell_commands"],
-            value_key="calls",
-            border="bright_red",
-            bar="bright_red",
-            failure_colored=True,
-        ),
-        "mcp": activity_panel("MCP Servers", data["mcp_servers"], value_key="calls", border="magenta", bar="magenta"),
-        "performance": performance_panel(data["performance"], data["pricing"], data["period"]),
     }
+    for widget_id, title, data_key, border, bar in SESSION_PANELS:
+        parts[widget_id] = list_panel(title, data[data_key], count_name="sessions", border=border, bar=bar)
+    for widget_id, title, data_key, border, bar, failure_colored in ACTIVITY_PANELS:
+        parts[widget_id] = activity_panel(
+            title,
+            data[data_key],
+            value_key="calls",
+            border=border,
+            bar=bar,
+            failure_colored=failure_colored,
+        )
+    parts["performance"] = performance_panel(data["performance"], data["pricing"], data["period"])
+    return parts
 
 
 def two_column_stack(left: Group, right: Group) -> Table:
