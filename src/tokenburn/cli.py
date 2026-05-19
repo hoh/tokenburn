@@ -28,7 +28,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from .dashboard import render
 
-            Console().print(render(data))
+            console = Console()
+            console.print(render(data, console.size.width))
         return 0
 
     from rich.console import Console
@@ -41,7 +42,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with Live(console=console, refresh_per_second=4, screen=False) as live:
             while True:
                 ingest(cache_path, codex_home=codex_home, state_db=state_db)
-                live.update(render(snapshot(cache_path, args.period)))
+                live.update(render(snapshot(cache_path, args.period), console.size.width))
                 time.sleep(args.refresh)
     except KeyboardInterrupt:
         return 0
@@ -60,4 +61,3 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--state-db", type=Path, help="override Codex state_5.sqlite path")
     result.add_argument("--cache", type=Path, default=default_cache_path())
     return result
-

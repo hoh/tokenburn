@@ -3,42 +3,36 @@ from __future__ import annotations
 from typing import Any
 
 from rich import box
-from rich.columns import Columns
 from rich.console import Group
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 
-def render(data: dict[str, Any]) -> Group:
-    return Group(
-        summary_panel(data),
-        Columns(
-            [
-                list_panel("Daily Activity", data["daily"], value_name="tokens", count_name="sessions", border="blue"),
-                list_panel("By Project", data["projects"], value_name="tokens", count_name="sessions", border="green"),
-            ],
-            expand=True,
-            equal=True,
-        ),
-        Columns(
-            [
-                list_panel("By Task Type", data["task_types"], value_name="tokens", count_name="sessions", border="yellow"),
-                list_panel("By Model", data["models"], value_name="tokens", count_name="sessions", border="magenta"),
-            ],
-            expand=True,
-            equal=True,
-        ),
-        Columns(
-            [
-                activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan"),
-                activity_panel("Shell Commands", data["shell_commands"], value_key="calls", border="bright_red"),
-            ],
-            expand=True,
-            equal=True,
-        ),
-        performance_panel(data["performance"]),
-    )
+def render(data: dict[str, Any], width: int | None = None) -> Group:
+    daily = list_panel("Daily Activity", data["daily"], value_name="tokens", count_name="sessions", border="blue")
+    projects = list_panel("By Project", data["projects"], value_name="tokens", count_name="sessions", border="green")
+    task_types = list_panel("By Task Type", data["task_types"], value_name="tokens", count_name="sessions", border="yellow")
+    models = list_panel("By Model", data["models"], value_name="tokens", count_name="sessions", border="magenta")
+    tools = activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan")
+    shells = activity_panel("Shell Commands", data["shell_commands"], value_key="calls", border="bright_red")
+    panels = [summary_panel(data)]
+    if width is not None and width < 120:
+        panels.extend([daily, projects, task_types, models, tools, shells])
+    else:
+        panels.append(two_column_stack(Group(daily, task_types, tools), Group(projects, models, shells)))
+    panels.append(performance_panel(data["performance"]))
+    return Group(*panels)
+
+
+def two_column_stack(left: Group, right: Group) -> Table:
+    """Independent columns avoid row-height gaps on wide terminals."""
+    grid = Table.grid(expand=True)
+    grid.add_column(ratio=1)
+    grid.add_column(width=2)
+    grid.add_column(ratio=1)
+    grid.add_row(left, "", right)
+    return grid
 
 
 def summary_panel(data: dict[str, Any]) -> Panel:
@@ -67,7 +61,7 @@ def list_panel(
     border: str,
 ) -> Panel:
     table = Table(box=None, expand=True, padding=(0, 1))
-    table.add_column("", ratio=3, overflow="fold")
+    table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column(value_name, justify="right", style="yellow")
     table.add_column(count_name, justify="right")
     max_value = max((int(row.get(value_name) or 0) for row in rows), default=0)
@@ -81,7 +75,7 @@ def list_panel(
 
 def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, border: str) -> Panel:
     table = Table(box=None, expand=True, padding=(0, 1))
-    table.add_column("", ratio=3, overflow="fold")
+    table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column(value_key, justify="right")
     table.add_column("out est", justify="right", style="cyan")
     max_value = max((int(row.get(value_key) or 0) for row in rows), default=0)
@@ -134,4 +128,3 @@ def ms(value: Any) -> str:
     if number >= 1000:
         return f"{number / 1000:.1f}s"
     return f"{number}ms"
-
