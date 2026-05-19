@@ -96,41 +96,64 @@ class TokenBurnApp(App[None]):
 
     def refresh_dashboard(self) -> None:
         ingest(self.cache_path, codex_home=self.codex_home, state_db=self.state_db)
-        data = snapshot(self.cache_path, self.period)
-        self.query_one("#summary", Static).update(summary_panel(data))
-        self.query_one("#daily", Static).update(
-            list_panel("Daily Activity", data["daily"], value_name="tokens", count_name="sessions", border="blue")
-        )
-        self.query_one("#projects", Static).update(
-            list_panel("By Project", data["projects"], value_name="tokens", count_name="sessions", border="green")
-        )
-        self.query_one("#task-types", Static).update(
-            list_panel("By Task Type", data["task_types"], value_name="tokens", count_name="sessions", border="yellow")
-        )
-        self.query_one("#models", Static).update(
-            list_panel("By Model", data["models"], value_name="tokens", count_name="sessions", border="magenta")
-        )
-        self.query_one("#tools", Static).update(activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan"))
-        self.query_one("#shells", Static).update(
-            activity_panel("Shell Commands", data["shell_commands"], value_key="calls", border="bright_red")
-        )
-        self.query_one("#performance", Static).update(performance_panel(data["performance"]))
+        for widget_id, panel in panels(snapshot(self.cache_path, self.period)).items():
+            self.query_one(f"#{widget_id}", Static).update(panel)
 
 
 def render(data: dict[str, Any], width: int | None = None) -> Group:
-    daily = list_panel("Daily Activity", data["daily"], value_name="tokens", count_name="sessions", border="blue")
-    projects = list_panel("By Project", data["projects"], value_name="tokens", count_name="sessions", border="green")
-    task_types = list_panel("By Task Type", data["task_types"], value_name="tokens", count_name="sessions", border="yellow")
-    models = list_panel("By Model", data["models"], value_name="tokens", count_name="sessions", border="magenta")
-    tools = activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan")
-    shells = activity_panel("Shell Commands", data["shell_commands"], value_key="calls", border="bright_red")
-    panels = [summary_panel(data)]
+    parts = panels(data)
+    renderables = [parts["summary"]]
     if width is not None and width < 120:
-        panels.extend([daily, projects, task_types, models, tools, shells])
+        renderables.extend(
+            [
+                parts["daily"],
+                parts["projects"],
+                parts["task-types"],
+                parts["models"],
+                parts["tools"],
+                parts["shells"],
+            ]
+        )
     else:
-        panels.append(two_column_stack(Group(daily, task_types, tools), Group(projects, models, shells)))
-    panels.append(performance_panel(data["performance"]))
-    return Group(*panels)
+        renderables.append(
+            two_column_stack(
+                Group(parts["daily"], parts["task-types"], parts["tools"]),
+                Group(parts["projects"], parts["models"], parts["shells"]),
+            )
+        )
+    renderables.append(parts["performance"])
+    return Group(*renderables)
+
+
+def panels(data: dict[str, Any]) -> dict[str, Panel]:
+    return {
+        "summary": summary_panel(data),
+        "daily": list_panel(
+            "Daily Activity",
+            data["daily"],
+            value_name="tokens",
+            count_name="sessions",
+            border="blue",
+        ),
+        "projects": list_panel(
+            "By Project",
+            data["projects"],
+            value_name="tokens",
+            count_name="sessions",
+            border="green",
+        ),
+        "task-types": list_panel(
+            "By Task Type",
+            data["task_types"],
+            value_name="tokens",
+            count_name="sessions",
+            border="yellow",
+        ),
+        "models": list_panel("By Model", data["models"], value_name="tokens", count_name="sessions", border="magenta"),
+        "tools": activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan"),
+        "shells": activity_panel("Shell Commands", data["shell_commands"], value_key="calls", border="bright_red"),
+        "performance": performance_panel(data["performance"]),
+    }
 
 
 def two_column_stack(left: Group, right: Group) -> Table:

@@ -18,20 +18,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     state_db = args.state_db.expanduser() if args.state_db else None
 
     if args.json:
-        ingest(cache_path, codex_home=codex_home, state_db=state_db)
-        data = snapshot(cache_path, args.period)
-        print(json.dumps(data, indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                read_snapshot(cache_path, codex_home, state_db, args.period),
+                indent=2,
+                sort_keys=True,
+            )
+        )
         return 0
 
     if args.once:
-        ingest(cache_path, codex_home=codex_home, state_db=state_db)
-        data = snapshot(cache_path, args.period)
         from rich.console import Console
 
         from .dashboard import render
 
         console = Console()
-        console.print(render(data, console.size.width))
+        console.print(
+            render(
+                read_snapshot(cache_path, codex_home, state_db, args.period),
+                console.size.width,
+            )
+        )
         return 0
 
     from .dashboard import TokenBurnApp
@@ -44,6 +51,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         refresh_interval=args.refresh,
     ).run()
     return 0
+
+
+def read_snapshot(cache_path: Path, codex_home: Path, state_db: Path | None, period: str) -> dict:
+    ingest(cache_path, codex_home=codex_home, state_db=state_db)
+    return snapshot(cache_path, period)
 
 
 def parser() -> argparse.ArgumentParser:
