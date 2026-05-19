@@ -6,7 +6,7 @@ from datetime import datetime, time as day_time, timedelta
 from pathlib import Path
 from typing import Any
 
-from .pricing import estimate_sessions_cost
+from .pricing import estimate_session_cost, estimate_sessions_cost
 from .storage import open_cache
 
 
@@ -191,16 +191,26 @@ def grouped_sessions(
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"tokens": 0, "input_tokens": 0, "output_tokens": 0, "sessions": 0}
+        lambda: {
+            "tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "estimated_total_usd": 0.0,
+            "sessions": 0,
+        }
     )
     for row in sessions:
         key = key_func(row)
+        price = estimate_session_cost(row)
         groups[key]["name"] = key
         groups[key]["tokens"] += int(row["total_tokens"] or 0)
         groups[key]["input_tokens"] += int(row["input_tokens"] or 0)
         groups[key]["output_tokens"] += int(row["output_tokens"] or 0)
+        groups[key]["estimated_total_usd"] += price["total_usd"] if price else 0
         groups[key]["sessions"] += 1
-    return sorted(groups.values(), key=lambda item: (-item["tokens"], item["name"]))[:limit]
+    for row in groups.values():
+        row["estimated_total_usd"] = round(row["estimated_total_usd"], 6)
+    return sorted(groups.values(), key=lambda item: (-item["estimated_total_usd"], -item["tokens"], item["name"]))[:limit]
 
 
 def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> dict[str, int]:

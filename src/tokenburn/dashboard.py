@@ -265,6 +265,7 @@ def list_panel(
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column("in", justify="right", style="blue")
     table.add_column("out", justify="right", style="green")
+    table.add_column("price", justify="right", style="yellow")
     table.add_column(count_name, justify="right")
     max_value = max((int(row.get("tokens") or 0) for row in rows), default=0)
     for row in rows:
@@ -273,10 +274,11 @@ def list_panel(
             label_with_bar(str(row["name"]), value, max_value, bar),
             fmt(row.get("input_tokens") or 0),
             fmt(row.get("output_tokens") or 0),
+            usd(row.get("estimated_total_usd") or 0),
             fmt(row.get(count_name) or 0),
         )
     if not rows:
-        table.add_row(Text("No Codex data for this period", style="dim"), "", "")
+        table.add_row(Text("No Codex data for this period", style="dim"), "", "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 

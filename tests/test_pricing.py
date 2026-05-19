@@ -46,6 +46,8 @@ def test_snapshot_reports_priced_and_unpriced_sessions(tmp_path: Path) -> None:
     assert data["pricing"]["estimated_total_usd"] == pytest.approx(0.001055)
     assert data["pricing"]["priced_sessions"] == 1
     assert data["pricing"]["unpriced_sessions"] == 0
+    assert data["models"][0]["estimated_total_usd"] == pytest.approx(0.001055)
+    assert data["projects"][0]["estimated_total_usd"] == pytest.approx(0.001055)
 
 
 def test_snapshot_pricing_follows_selected_period(tmp_path: Path) -> None:
