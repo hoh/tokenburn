@@ -109,14 +109,34 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(name);
 CREATE INDEX IF NOT EXISTS idx_shell_commands_head ON shell_commands(command_head);
 """
 
+CACHE_VERSION = 2
+
 
 def open_cache(path: Path) -> sqlite3.Connection:
     """Open the local cache and create tables before any reader can query it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version != CACHE_VERSION:
+        drop_cache(conn)
     conn.executescript(SCHEMA)
+    conn.execute(f"PRAGMA user_version = {CACHE_VERSION}")
     return conn
+
+
+def drop_cache(conn: sqlite3.Connection) -> None:
+    """Rebuild derived data when parser semantics change between releases."""
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS file_state;
+        DROP TABLE IF EXISTS sessions;
+        DROP TABLE IF EXISTS turns;
+        DROP TABLE IF EXISTS token_events;
+        DROP TABLE IF EXISTS tool_calls;
+        DROP TABLE IF EXISTS shell_commands;
+        """
+    )
 
 
 def reset_file(conn: sqlite3.Connection, path: Path) -> None:
@@ -128,4 +148,3 @@ def reset_file(conn: sqlite3.Connection, path: Path) -> None:
     conn.execute("DELETE FROM turns WHERE source_path = ?", (source_path,))
     conn.execute("DELETE FROM sessions WHERE source_path = ?", (source_path,))
     conn.execute("DELETE FROM file_state WHERE path = ?", (source_path,))
-
