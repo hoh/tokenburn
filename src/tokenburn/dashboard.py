@@ -176,7 +176,6 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
         "daily": list_panel(
             "Daily Activity",
             data["daily"],
-            value_name="tokens",
             count_name="sessions",
             border="blue",
             bar="bright_blue",
@@ -184,7 +183,6 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
         "projects": list_panel(
             "By Project",
             data["projects"],
-            value_name="tokens",
             count_name="sessions",
             border="green",
             bar="green",
@@ -192,7 +190,6 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
         "task-types": list_panel(
             "By Task Type",
             data["task_types"],
-            value_name="tokens",
             count_name="sessions",
             border="yellow",
             bar="yellow",
@@ -200,7 +197,6 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
         "models": list_panel(
             "By Model",
             data["models"],
-            value_name="tokens",
             count_name="sessions",
             border="magenta",
             bar="magenta",
@@ -261,19 +257,24 @@ def list_panel(
     title: str,
     rows: list[dict[str, Any]],
     *,
-    value_name: str,
     count_name: str,
     border: str,
     bar: str,
 ) -> Panel:
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
-    table.add_column(value_name, justify="right", style="yellow")
+    table.add_column("in", justify="right", style="blue")
+    table.add_column("out", justify="right", style="green")
     table.add_column(count_name, justify="right")
-    max_value = max((int(row.get(value_name) or 0) for row in rows), default=0)
+    max_value = max((int(row.get("tokens") or 0) for row in rows), default=0)
     for row in rows:
-        value = int(row.get(value_name) or 0)
-        table.add_row(label_with_bar(str(row["name"]), value, max_value, bar), fmt(value), fmt(row.get(count_name) or 0))
+        value = int(row.get("tokens") or 0)
+        table.add_row(
+            label_with_bar(str(row["name"]), value, max_value, bar),
+            fmt(row.get("input_tokens") or 0),
+            fmt(row.get("output_tokens") or 0),
+            fmt(row.get(count_name) or 0),
+        )
     if not rows:
         table.add_row(Text("No Codex data for this period", style="dim"), "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
@@ -309,8 +310,7 @@ def performance_panel(row: dict[str, Any]) -> Panel:
     return Panel(table, title="Performance", title_align="left", border_style="magenta", box=box.ROUNDED)
 
 
-def label_with_bar(label: str, value: int, max_value: int, style: str) -> Text:
-    width = 12
+def label_with_bar(label: str, value: int, max_value: int, style: str, width: int = 8) -> Text:
     filled = int((value / max_value) * width) if max_value else 0
     text = Text()
     text.append("█" * filled, style=style)

@@ -90,6 +90,8 @@ def test_cli_json_report(tmp_path: Path) -> None:
     data = json.loads(result.stdout)
     assert data["totals"]["total_tokens"] == 88
     assert data["projects"][0]["name"] == "/tmp/project"
+    assert data["projects"][0]["input_tokens"] == 68
+    assert data["projects"][0]["output_tokens"] == 20
 
 
 def test_summary_counts_all_tools_even_when_display_is_limited(tmp_path: Path) -> None:

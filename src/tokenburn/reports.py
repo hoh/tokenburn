@@ -188,11 +188,15 @@ def grouped_sessions(
     *,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    groups: dict[str, dict[str, Any]] = defaultdict(lambda: {"tokens": 0, "sessions": 0})
+    groups: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"tokens": 0, "input_tokens": 0, "output_tokens": 0, "sessions": 0}
+    )
     for row in sessions:
         key = key_func(row)
         groups[key]["name"] = key
         groups[key]["tokens"] += int(row["total_tokens"] or 0)
+        groups[key]["input_tokens"] += int(row["input_tokens"] or 0)
+        groups[key]["output_tokens"] += int(row["output_tokens"] or 0)
         groups[key]["sessions"] += 1
     return sorted(groups.values(), key=lambda item: (-item["tokens"], item["name"]))[:limit]
 
