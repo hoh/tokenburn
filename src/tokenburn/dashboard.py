@@ -65,11 +65,11 @@ class TokenBurnApp(App[None]):
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
-        ("t", "period_today", "Today"),
-        ("7", "period_7d", "7 Days"),
-        ("3", "period_30d", "30 Days"),
-        ("m", "period_month", "Month"),
-        ("a", "period_all", "All"),
+        ("t", "set_period('today')", "Today"),
+        ("7", "set_period('7d')", "7 Days"),
+        ("3", "set_period('30d')", "30 Days"),
+        ("m", "set_period('month')", "Month"),
+        ("a", "set_period('all')", "All"),
     ]
 
     def __init__(
@@ -116,22 +116,7 @@ class TokenBurnApp(App[None]):
     def action_refresh(self) -> None:
         self.refresh_dashboard()
 
-    def action_period_today(self) -> None:
-        self.set_period("today")
-
-    def action_period_7d(self) -> None:
-        self.set_period("7d")
-
-    def action_period_30d(self) -> None:
-        self.set_period("30d")
-
-    def action_period_month(self) -> None:
-        self.set_period("month")
-
-    def action_period_all(self) -> None:
-        self.set_period("all")
-
-    def set_period(self, period: str) -> None:
+    def action_set_period(self, period: str) -> None:
         self.period = period
         self.refresh_dashboard()
 
