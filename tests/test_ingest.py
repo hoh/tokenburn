@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+from tokenburn.codex import ingest
+from tokenburn.reports import snapshot
+
+
+SESSION_ID = "019e41b9-9325-77d2-a3d4-df0800f7700e"
+
+
+def test_ingests_jsonl_incrementally(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    rollout = rollout_path(codex_home)
+    write_jsonl(rollout, base_events(total_tokens=120))
+    cache = tmp_path / "cache.sqlite"
+
+    stats = ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert stats.files_changed == 1
+    assert data["totals"]["total_tokens"] == 120
+    assert data["totals"]["tool_calls"] == 1
+    assert data["shell_commands"][0]["command"] == "git"
+    assert data["shell_commands"][0]["duration_ms"] == 1500
+
+    append_jsonl(
+        rollout,
+        [
+            event(
+                "event_msg",
+                {"type": "token_count", "info": token_info(total_tokens=150)},
+                "2026-05-19T19:37:04.000Z",
+            )
+        ],
+    )
+    second = ingest(cache, codex_home=codex_home)
+    assert second.lines_read == 1
+    assert snapshot(cache, "all")["totals"]["total_tokens"] == 150
+
+    unchanged = ingest(cache, codex_home=codex_home)
+    assert unchanged.files_changed == 0
+    assert snapshot(cache, "all")["totals"]["total_tokens"] == 150
+
+
+def test_state_db_metadata_supplies_session_totals_and_task_type(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    rollout = rollout_path(codex_home)
+    write_jsonl(rollout, base_events(total_tokens=120))
+    create_state_db(codex_home / "state_5.sqlite", rollout)
+
+    cache = tmp_path / "cache.sqlite"
+    ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert data["totals"]["total_tokens"] == 999
+    assert data["models"][0]["name"] == "gpt-test"
+    assert data["task_types"][0]["name"] == "debugging"
+
+
+def test_cli_json_report(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    write_jsonl(rollout_path(codex_home), base_events(total_tokens=88))
+    cache = tmp_path / "cache.sqlite"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tokenburn",
+            "--json",
+            "--period",
+            "all",
+            "--codex-home",
+            str(codex_home),
+            "--cache",
+            str(cache),
+        ],
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+
+    data = json.loads(result.stdout)
+    assert data["totals"]["total_tokens"] == 88
+    assert data["projects"][0]["name"] == "/tmp/project"
+
+
+def rollout_path(codex_home: Path) -> Path:
+    return codex_home / "sessions" / "2026" / "05" / "19" / f"rollout-2026-05-19T19-37-00-{SESSION_ID}.jsonl"
+
+
+def base_events(total_tokens: int) -> list[dict[str, object]]:
+    return [
+        event(
+            "session_meta",
+            {
+                "id": SESSION_ID,
+                "timestamp": "2026-05-19T19:37:00.000Z",
+                "cwd": "/tmp/project",
+                "originator": "codex-cli",
+                "cli_version": "0.130.0",
+                "source": "cli",
+                "thread_source": "user",
+                "model_provider": "openai",
+            },
+        ),
+        event("event_msg", {"type": "task_started", "turn_id": "turn-1", "started_at": 1779219420}),
+        event(
+            "turn_context",
+            {"turn_id": "turn-1", "cwd": "/tmp/project", "model": "gpt-test", "effort": "medium"},
+        ),
+        event(
+            "response_item",
+            {
+                "type": "function_call",
+                "call_id": "call-1",
+                "name": "exec_command",
+                "arguments": json.dumps({"cmd": "git status --short"}),
+            },
+        ),
+        event("response_item", {"type": "function_call_output", "call_id": "call-1", "output": "clean"}),
+        event(
+            "event_msg",
+            {
+                "type": "exec_command_end",
+                "turn_id": "turn-1",
+                "call_id": "call-1",
+                "cwd": "/tmp/project",
+                "command": ["/bin/bash", "-lc", "git status --short"],
+                "parsed_cmd": [{"cmd": "git", "type": "git_status"}],
+                "duration": {"secs": 1, "nanos": 500_000_000},
+                "status": "completed",
+                "exit_code": 0,
+                "aggregated_output": "clean",
+                "stdout": "",
+                "stderr": "",
+            },
+        ),
+        event("event_msg", {"type": "token_count", "info": token_info(total_tokens=total_tokens)}),
+        event(
+            "event_msg",
+            {
+                "type": "task_complete",
+                "turn_id": "turn-1",
+                "completed_at": 1779219422,
+                "duration_ms": 2000,
+                "time_to_first_token_ms": 300,
+                "last_agent_message": "done",
+            },
+        ),
+    ]
+
+
+def token_info(total_tokens: int) -> dict[str, object]:
+    return {
+        "total_token_usage": {
+            "input_tokens": total_tokens - 20,
+            "cached_input_tokens": 10,
+            "output_tokens": 20,
+            "reasoning_output_tokens": 5,
+            "total_tokens": total_tokens,
+        }
+    }
+
+
+def event(
+    top_type: str,
+    payload: dict[str, object],
+    timestamp: str = "2026-05-19T19:37:01.000Z",
+) -> dict[str, object]:
+    return {"timestamp": timestamp, "type": top_type, "payload": payload}
+
+
+def write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+
+
+def append_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    with path.open("a") as handle:
+        for row in rows:
+            handle.write(json.dumps(row) + "\n")
+
+
+def create_state_db(path: Path, rollout: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE threads (
+            id TEXT PRIMARY KEY,
+            rollout_path TEXT NOT NULL,
+            created_at INTEGER,
+            updated_at INTEGER,
+            cwd TEXT,
+            title TEXT,
+            model TEXT,
+            model_provider TEXT,
+            cli_version TEXT,
+            source TEXT,
+            reasoning_effort TEXT,
+            tokens_used INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO threads VALUES (
+            ?, ?, 1779219420, 1779219422, '/tmp/project',
+            'Fix failing tests', 'gpt-fixture', 'openai', '0.130.0', 'cli', 'medium', 999
+        )
+        """,
+        (SESSION_ID, str(rollout)),
+    )
+    conn.commit()
+    conn.close()
