@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from pathlib import Path
 from typing import Sequence
 
@@ -18,34 +17,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     cache_path = args.cache.expanduser()
     state_db = args.state_db.expanduser() if args.state_db else None
 
-    if args.once or args.json:
+    if args.json:
         ingest(cache_path, codex_home=codex_home, state_db=state_db)
         data = snapshot(cache_path, args.period)
-        if args.json:
-            print(json.dumps(data, indent=2, sort_keys=True))
-        else:
-            from rich.console import Console
-
-            from .dashboard import render
-
-            console = Console()
-            console.print(render(data, console.size.width))
+        print(json.dumps(data, indent=2, sort_keys=True))
         return 0
 
-    from rich.console import Console
-    from rich.live import Live
+    if args.once:
+        ingest(cache_path, codex_home=codex_home, state_db=state_db)
+        data = snapshot(cache_path, args.period)
+        from rich.console import Console
 
-    from .dashboard import render
+        from .dashboard import render
 
-    console = Console()
-    try:
-        with Live(console=console, refresh_per_second=4, screen=False) as live:
-            while True:
-                ingest(cache_path, codex_home=codex_home, state_db=state_db)
-                live.update(render(snapshot(cache_path, args.period), console.size.width))
-                time.sleep(args.refresh)
-    except KeyboardInterrupt:
+        console = Console()
+        console.print(render(data, console.size.width))
         return 0
+
+    from .dashboard import TokenBurnApp
+
+    TokenBurnApp(
+        cache_path=cache_path,
+        codex_home=codex_home,
+        state_db=state_db,
+        period=args.period,
+        refresh_interval=args.refresh,
+    ).run()
+    return 0
 
 
 def parser() -> argparse.ArgumentParser:

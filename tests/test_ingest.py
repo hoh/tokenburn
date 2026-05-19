@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -81,6 +82,7 @@ def test_cli_json_report(tmp_path: Path) -> None:
             str(cache),
         ],
         check=True,
+        env={**os.environ, "PYTHONPATH": str(Path.cwd() / "src")},
         text=True,
         stdout=subprocess.PIPE,
     )

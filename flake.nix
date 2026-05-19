@@ -19,7 +19,7 @@
         system:
         let
           pkgs = import nixpkgs { inherit system; };
-          python = pkgs.python313.withPackages (ps: [ ps.rich ]);
+          python = pkgs.python313.withPackages (ps: [ ps.textual ]);
         in
         {
           default = pkgs.writeShellApplication {
@@ -47,7 +47,7 @@
           pkgs = import nixpkgs { inherit system; };
           python = pkgs.python313.withPackages (ps: [
             ps.pytest
-            ps.rich
+            ps.textual
           ]);
           source = pkgs.lib.cleanSource ./.;
         in
@@ -73,7 +73,7 @@
             packages = [
               (pkgs.python313.withPackages (ps: [
                 ps.pytest
-                ps.rich
+                ps.textual
               ]))
             ];
           };

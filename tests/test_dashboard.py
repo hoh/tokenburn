@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+import asyncio
+
+from textual.widgets import Static
+
+from tokenburn.dashboard import TokenBurnApp
+from tokenburn.reports import snapshot
+from test_ingest import base_events, rollout_path, write_jsonl
+
+
+def test_textual_app_mounts_and_renders_fixture(tmp_path) -> None:
+    codex_home = tmp_path / "codex"
+    write_jsonl(rollout_path(codex_home), base_events(total_tokens=123))
+    cache = tmp_path / "cache.sqlite"
+
+    async def run_app() -> None:
+        app = TokenBurnApp(
+            cache_path=cache,
+            codex_home=codex_home,
+            state_db=None,
+            period="all",
+            refresh_interval=60,
+        )
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.query_one("#summary", Static) is not None
+
+    asyncio.run(run_app())
+    assert snapshot(cache, "all")["totals"]["total_tokens"] == 123

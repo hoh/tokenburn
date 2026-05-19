@@ -1,6 +1,6 @@
 TokenBurn tracks local OpenAI Codex usage from the data Codex already writes to
 disk. It is inspired by https://github.com/getagentseal/codeburn, but keeps the
-first version deliberately small: local files in, terminal dashboard out.
+first version deliberately small: local files in, Textual dashboard out.
 
 ## Run
 
@@ -48,4 +48,3 @@ nix develop -c python scripts/live_codex_check.py
 The live check runs Codex once in default mode and once with
 `--profile qwen36-llamacpp`. The qwen check is reported as skipped if the local
 provider is unavailable.
-

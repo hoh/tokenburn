@@ -3,7 +3,7 @@ name = "tokenburn"
 version = "0.1.0"
 description = "Track local OpenAI Codex token usage and tool activity."
 requires-python = ">=3.13"
-dependencies = ["rich"]
+dependencies = ["textual"]
 
 [project.scripts]
 tokenburn = "tokenburn.cli:main"
@@ -11,4 +11,3 @@ tokenburn = "tokenburn.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-
