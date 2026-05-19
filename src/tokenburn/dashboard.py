@@ -210,7 +210,7 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
             bar="bright_red",
         ),
         "mcp": activity_panel("MCP Servers", data["mcp_servers"], value_key="calls", border="magenta", bar="magenta"),
-        "performance": performance_panel(data["performance"], data["pricing"]),
+        "performance": performance_panel(data["performance"], data["pricing"], data["period"]),
     }
 
 
@@ -298,7 +298,7 @@ def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, bo
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
-def performance_panel(row: dict[str, Any], pricing: dict[str, Any]) -> Panel:
+def performance_panel(row: dict[str, Any], pricing: dict[str, Any], period: str) -> Panel:
     table = Table(box=None, expand=True)
     table.add_column("metric", style="dim")
     table.add_column("value", justify="right")
@@ -308,7 +308,7 @@ def performance_panel(row: dict[str, Any], pricing: dict[str, Any]) -> Panel:
     table.add_row("shell time", ms(row["shell_duration_ms"]))
     table.add_row("failed shell commands", fmt(row["failed_shell_commands"]))
     table.add_section()
-    table.add_row("estimated API price", usd(pricing["estimated_total_usd"]))
+    table.add_row(f"estimated API price ({PERIOD_LABELS[period]})", usd(pricing["estimated_total_usd"]))
     table.add_row("priced sessions", fmt(pricing["priced_sessions"]))
     if pricing["unpriced_sessions"]:
         table.add_row("unpriced sessions", fmt(pricing["unpriced_sessions"]))

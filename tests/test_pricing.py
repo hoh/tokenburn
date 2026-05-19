@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from tokenburn.codex import ingest
 from tokenburn.pricing import estimate_session_cost, model_key
 from tokenburn.reports import snapshot
+from tokenburn.storage import open_cache
 from test_ingest import base_events, rollout_path, write_jsonl
 
 
@@ -44,3 +46,70 @@ def test_snapshot_reports_priced_and_unpriced_sessions(tmp_path: Path) -> None:
     assert data["pricing"]["estimated_total_usd"] == pytest.approx(0.001055)
     assert data["pricing"]["priced_sessions"] == 1
     assert data["pricing"]["unpriced_sessions"] == 0
+
+
+def test_snapshot_pricing_follows_selected_period(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    now = time.time()
+
+    conn = open_cache(cache)
+    try:
+        with conn:
+            insert_priced_session(conn, "recent", now - 60, input_tokens=100, cached_input_tokens=10, output_tokens=20)
+            insert_priced_session(
+                conn,
+                "older",
+                now - (8 * 24 * 60 * 60),
+                input_tokens=200,
+                cached_input_tokens=20,
+                output_tokens=40,
+            )
+    finally:
+        conn.close()
+
+    assert snapshot(cache, "7d")["pricing"]["estimated_total_usd"] == pytest.approx(0.001055)
+    assert snapshot(cache, "all")["pricing"]["estimated_total_usd"] == pytest.approx(0.003165)
+
+
+def insert_priced_session(
+    conn,
+    session_id: str,
+    updated_at: float,
+    *,
+    input_tokens: int,
+    cached_input_tokens: int,
+    output_tokens: int,
+) -> None:
+    total_tokens = input_tokens + output_tokens
+    source_path = f"/tmp/{session_id}.jsonl"
+    conn.execute(
+        """
+        INSERT INTO sessions(id, source_path, started_at, updated_at, model, model_provider)
+        VALUES (?, ?, ?, ?, 'gpt-5.5', 'openai')
+        """,
+        (session_id, source_path, updated_at, updated_at),
+    )
+    conn.execute(
+        """
+        INSERT INTO token_events(
+            session_id, source_path, line_no, ts,
+            input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens,
+            delta_input_tokens, delta_cached_input_tokens, delta_output_tokens,
+            delta_reasoning_output_tokens, delta_total_tokens
+        )
+        VALUES (?, ?, 1, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?)
+        """,
+        (
+            session_id,
+            source_path,
+            updated_at,
+            input_tokens,
+            cached_input_tokens,
+            output_tokens,
+            total_tokens,
+            input_tokens,
+            cached_input_tokens,
+            output_tokens,
+            total_tokens,
+        ),
+    )
