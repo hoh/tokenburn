@@ -210,7 +210,7 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
             bar="bright_red",
         ),
         "mcp": activity_panel("MCP Servers", data["mcp_servers"], value_key="calls", border="magenta", bar="magenta"),
-        "performance": performance_panel(data["performance"]),
+        "performance": performance_panel(data["performance"], data["pricing"]),
     }
 
 
@@ -298,7 +298,7 @@ def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, bo
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
-def performance_panel(row: dict[str, Any]) -> Panel:
+def performance_panel(row: dict[str, Any], pricing: dict[str, Any]) -> Panel:
     table = Table(box=None, expand=True)
     table.add_column("metric", style="dim")
     table.add_column("value", justify="right")
@@ -307,7 +307,13 @@ def performance_panel(row: dict[str, Any]) -> Panel:
     table.add_row("avg first token", ms(row["avg_time_to_first_token_ms"]))
     table.add_row("shell time", ms(row["shell_duration_ms"]))
     table.add_row("failed shell commands", fmt(row["failed_shell_commands"]))
-    return Panel(table, title="Performance", title_align="left", border_style="magenta", box=box.ROUNDED)
+    table.add_section()
+    table.add_row("estimated API price", usd(pricing["estimated_total_usd"]))
+    table.add_row("priced sessions", fmt(pricing["priced_sessions"]))
+    if pricing["unpriced_sessions"]:
+        table.add_row("unpriced sessions", fmt(pricing["unpriced_sessions"]))
+        table.add_row("unpriced models", Text(", ".join(pricing["unpriced_models"]), style="dim"))
+    return Panel(table, title="Performance & Cost", title_align="left", border_style="magenta", box=box.ROUNDED)
 
 
 def label_with_bar(label: str, value: int, max_value: int, style: str, width: int = 8) -> Text:
@@ -334,3 +340,12 @@ def ms(value: Any) -> str:
     if number >= 1000:
         return f"{number / 1000:.1f}s"
     return f"{number}ms"
+
+
+def usd(value: Any) -> str:
+    amount = float(value or 0)
+    if amount >= 1:
+        return f"${amount:,.2f}"
+    if amount >= 0.01:
+        return f"${amount:.4f}"
+    return f"${amount:.6f}"

@@ -154,7 +154,7 @@ def rollout_path(codex_home: Path) -> Path:
     return codex_home / "sessions" / "2026" / "05" / "19" / f"rollout-2026-05-19T19-37-00-{SESSION_ID}.jsonl"
 
 
-def base_events(total_tokens: int) -> list[dict[str, object]]:
+def base_events(total_tokens: int, model: str = "gpt-test") -> list[dict[str, object]]:
     return [
         event(
             "session_meta",
@@ -172,7 +172,7 @@ def base_events(total_tokens: int) -> list[dict[str, object]]:
         event("event_msg", {"type": "task_started", "turn_id": "turn-1", "started_at": 1779219420}),
         event(
             "turn_context",
-            {"turn_id": "turn-1", "cwd": "/tmp/project", "model": "gpt-test", "effort": "medium"},
+            {"turn_id": "turn-1", "cwd": "/tmp/project", "model": model, "effort": "medium"},
         ),
         event(
             "response_item",

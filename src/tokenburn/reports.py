@@ -6,6 +6,7 @@ from datetime import datetime, time as day_time, timedelta
 from pathlib import Path
 from typing import Any
 
+from .pricing import estimate_sessions_cost
 from .storage import open_cache
 
 
@@ -38,6 +39,7 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
         "mcp_servers": mcp_rows(all_tools),
         "shell_commands": all_shells[:12],
         "performance": performance(turns, all_shells),
+        "pricing": estimate_sessions_cost(sessions),
     }
 
 

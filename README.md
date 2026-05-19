@@ -31,10 +31,14 @@ stores metadata, counts, timings, and output sizes, not raw command output.
 
 ## Cost
 
-Codex local state exposes token usage, not invoice data. TokenBurn therefore
-reports tokens only in v1. Tool and shell panels show estimated output-token
-pressure separately because exact per-tool model-token attribution is not
-recorded by Codex.
+Codex local state exposes token usage, not invoice data. TokenBurn estimates an
+API-equivalent total from public OpenAI model prices when the model is known and
+the log contains input/output token splits. Local, custom, unlisted, and
+incomplete sessions are counted as unpriced instead of guessed.
+
+The estimate uses standard short-context token rates. It does not include Batch,
+Flex, Priority, regional processing, tool-call fees, or hosted container fees
+because Codex logs do not currently expose enough billing dimensions for those.
 
 ## Tests
 
