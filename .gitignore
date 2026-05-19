@@ -1,0 +1,13 @@
+TODO.md
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+dist/
+build/
+result
+result-*
+
