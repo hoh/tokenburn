@@ -15,6 +15,9 @@ nix run .# -- --once
 nix run .# -- --json --period 7d
 ```
 
+In the Textual dashboard, use `t`, `7`, `3`, `m`, and `a` to switch periods.
+Use `r` to refresh and `q` to quit.
+
 ## What It Reads
 
 TokenBurn reads `$CODEX_HOME` or `~/.codex`:

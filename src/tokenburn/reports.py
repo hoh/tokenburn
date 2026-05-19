@@ -35,6 +35,7 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
         "task_types": grouped_sessions(sessions, lambda row: row["task_type"] or "unknown"),
         "models": grouped_sessions(sessions, lambda row: row["model"] or row["model_provider"] or "<unknown>"),
         "tools": all_tools[:12],
+        "mcp_servers": mcp_rows(all_tools),
         "shell_commands": all_shells[:12],
         "performance": performance(turns, all_shells),
     }
@@ -156,7 +157,29 @@ def totals(
         "tool_calls": sum_int(tools, "calls"),
         "shell_commands": sum_int(shells, "calls"),
         "shell_duration_ms": sum_int(shells, "duration_ms"),
+        "cache_hit_percent": cache_hit_percent(sessions),
     }
+
+
+def mcp_rows(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for row in tools:
+        name = str(row["name"])
+        if name.startswith("mcp__"):
+            server = name.split("__", 2)[1] if "__" in name else name
+        elif name.startswith("plugin_"):
+            server = name.split("_", 2)[1] if "_" in name else name
+        else:
+            continue
+        rows.append({**row, "name": server})
+    return sorted(rows, key=lambda item: (-int(item["calls"] or 0), item["name"]))[:8]
+
+
+def cache_hit_percent(sessions: list[dict[str, Any]]) -> int:
+    input_tokens = sum_int(sessions, "input_tokens")
+    if input_tokens == 0:
+        return 0
+    return int((sum_int(sessions, "cached_input_tokens") / input_tokens) * 100)
 
 
 def grouped_sessions(

@@ -8,11 +8,20 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.containers import Container
+from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Footer, Static
 
 from .codex import ingest
 from .reports import snapshot
+
+
+PERIOD_LABELS = {
+    "today": "Today",
+    "7d": "7 Days",
+    "30d": "30 Days",
+    "month": "This Month",
+    "all": "All",
+}
 
 
 class TokenBurnApp(App[None]):
@@ -23,33 +32,44 @@ class TokenBurnApp(App[None]):
     }
 
     #dashboard {
-        layout: grid;
-        grid-size: 2;
-        grid-gutter: 1 2;
-        padding: 0 1;
+        padding: 0 1 1 1;
     }
 
-    #summary,
-    #performance {
-        column-span: 2;
+    .tabs {
+        height: 1;
+        margin: 0 1;
     }
 
-    .panel {
+    .row {
         height: auto;
     }
 
-    .narrow #dashboard {
-        grid-size: 1;
+    .panel {
+        width: 1fr;
+        height: auto;
+        margin-bottom: 1;
     }
 
-    .narrow #summary,
-    .narrow #performance {
-        column-span: 1;
+    .row .panel {
+        margin-right: 1;
+    }
+
+    .full {
+        width: 100%;
+    }
+
+    .narrow .row {
+        layout: vertical;
     }
     """
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
+        ("t", "period_today", "Today"),
+        ("7", "period_7d", "7 Days"),
+        ("3", "period_30d", "30 Days"),
+        ("m", "period_month", "Month"),
+        ("a", "period_all", "All"),
     ]
 
     def __init__(
@@ -69,15 +89,20 @@ class TokenBurnApp(App[None]):
         self.refresh_interval = refresh_interval
 
     def compose(self) -> ComposeResult:
-        with Container(id="dashboard"):
-            yield Static(id="summary", classes="panel")
-            yield Static(id="daily", classes="panel")
-            yield Static(id="projects", classes="panel")
-            yield Static(id="task-types", classes="panel")
-            yield Static(id="models", classes="panel")
-            yield Static(id="tools", classes="panel")
-            yield Static(id="shells", classes="panel")
-            yield Static(id="performance", classes="panel")
+        with VerticalScroll(id="dashboard"):
+            yield Static(id="tabs", classes="tabs")
+            yield Static(id="summary", classes="panel full")
+            with Horizontal(classes="row"):
+                yield Static(id="daily", classes="panel")
+                yield Static(id="projects", classes="panel")
+            with Horizontal(classes="row"):
+                yield Static(id="task-types", classes="panel")
+                yield Static(id="models", classes="panel")
+            with Horizontal(classes="row"):
+                yield Static(id="tools", classes="panel")
+                yield Static(id="shells", classes="panel")
+            yield Static(id="mcp", classes="panel full")
+            yield Static(id="performance", classes="panel full")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -91,20 +116,39 @@ class TokenBurnApp(App[None]):
     def action_refresh(self) -> None:
         self.refresh_dashboard()
 
+    def action_period_today(self) -> None:
+        self.set_period("today")
+
+    def action_period_7d(self) -> None:
+        self.set_period("7d")
+
+    def action_period_30d(self) -> None:
+        self.set_period("30d")
+
+    def action_period_month(self) -> None:
+        self.set_period("month")
+
+    def action_period_all(self) -> None:
+        self.set_period("all")
+
+    def set_period(self, period: str) -> None:
+        self.period = period
+        self.refresh_dashboard()
+
     def update_layout_class(self) -> None:
         self.set_class(self.size.width < 120, "narrow")
 
     def refresh_dashboard(self) -> None:
         ingest(self.cache_path, codex_home=self.codex_home, state_db=self.state_db)
-        for widget_id, panel in panels(snapshot(self.cache_path, self.period)).items():
-            self.query_one(f"#{widget_id}", Static).update(panel)
+        for widget_id, renderable in renderables(snapshot(self.cache_path, self.period)).items():
+            self.query_one(f"#{widget_id}", Static).update(renderable)
 
 
 def render(data: dict[str, Any], width: int | None = None) -> Group:
-    parts = panels(data)
-    renderables = [parts["summary"]]
+    parts = renderables(data)
+    output = [parts["tabs"], parts["summary"]]
     if width is not None and width < 120:
-        renderables.extend(
+        output.extend(
             [
                 parts["daily"],
                 parts["projects"],
@@ -115,18 +159,19 @@ def render(data: dict[str, Any], width: int | None = None) -> Group:
             ]
         )
     else:
-        renderables.append(
+        output.append(
             two_column_stack(
                 Group(parts["daily"], parts["task-types"], parts["tools"]),
                 Group(parts["projects"], parts["models"], parts["shells"]),
             )
         )
-    renderables.append(parts["performance"])
-    return Group(*renderables)
+    output.extend([parts["mcp"], parts["performance"]])
+    return Group(*output)
 
 
-def panels(data: dict[str, Any]) -> dict[str, Panel]:
+def renderables(data: dict[str, Any]) -> dict[str, Any]:
     return {
+        "tabs": tabs(data["period"]),
         "summary": summary_panel(data),
         "daily": list_panel(
             "Daily Activity",
@@ -134,6 +179,7 @@ def panels(data: dict[str, Any]) -> dict[str, Panel]:
             value_name="tokens",
             count_name="sessions",
             border="blue",
+            bar="bright_blue",
         ),
         "projects": list_panel(
             "By Project",
@@ -141,6 +187,7 @@ def panels(data: dict[str, Any]) -> dict[str, Panel]:
             value_name="tokens",
             count_name="sessions",
             border="green",
+            bar="green",
         ),
         "task-types": list_panel(
             "By Task Type",
@@ -148,10 +195,25 @@ def panels(data: dict[str, Any]) -> dict[str, Panel]:
             value_name="tokens",
             count_name="sessions",
             border="yellow",
+            bar="yellow",
         ),
-        "models": list_panel("By Model", data["models"], value_name="tokens", count_name="sessions", border="magenta"),
-        "tools": activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan"),
-        "shells": activity_panel("Shell Commands", data["shell_commands"], value_key="calls", border="bright_red"),
+        "models": list_panel(
+            "By Model",
+            data["models"],
+            value_name="tokens",
+            count_name="sessions",
+            border="magenta",
+            bar="magenta",
+        ),
+        "tools": activity_panel("Core Tools", data["tools"], value_key="calls", border="cyan", bar="cyan"),
+        "shells": activity_panel(
+            "Shell Commands",
+            data["shell_commands"],
+            value_key="calls",
+            border="bright_red",
+            bar="bright_red",
+        ),
+        "mcp": activity_panel("MCP Servers", data["mcp_servers"], value_key="calls", border="magenta", bar="magenta"),
         "performance": performance_panel(data["performance"]),
     }
 
@@ -169,18 +231,30 @@ def two_column_stack(left: Group, right: Group) -> Table:
 def summary_panel(data: dict[str, Any]) -> Panel:
     totals = data["totals"]
     text = Text()
-    text.append("TokenBurn", style="bold bright_red")
-    text.append(f"  {data['period']}  ", style="dim")
+    text.append("TokenBurn", style="bold #ff5c8a")
+    text.append(f"  {PERIOD_LABELS[data['period']]}  ", style="dim")
     text.append(f"{fmt(totals['total_tokens'])} tokens", style="bold yellow")
     text.append(f"  {fmt(totals['sessions'])} sessions")
     text.append(f"  {fmt(totals['turns'])} turns")
     text.append(f"  {fmt(totals['tool_calls'])} tool calls")
-    text.append(f"  {fmt(totals['shell_commands'])} shell commands\n")
+    text.append(f"  {fmt(totals['shell_commands'])} shell commands")
+    text.append(f"  {totals['cache_hit_percent']}% cache hit\n", style="bold green")
     text.append(f"{fmt(totals['input_tokens'])} in  ", style="blue")
     text.append(f"{fmt(totals['cached_input_tokens'])} cached  ", style="cyan")
     text.append(f"{fmt(totals['output_tokens'])} out  ", style="green")
-    text.append(f"{fmt(totals['reasoning_output_tokens'])} reasoning", style="magenta")
-    return Panel(text, border_style="bright_red", box=box.ROUNDED)
+    text.append(f"{fmt(totals['reasoning_output_tokens'])} reasoning", style="#ff5c8a")
+    return Panel(text, border_style="#ff5c8a", box=box.ROUNDED)
+
+
+def tabs(active_period: str) -> Text:
+    text = Text()
+    for key, period in [("t", "today"), ("7", "7d"), ("3", "30d"), ("m", "month"), ("a", "all")]:
+        label = PERIOD_LABELS[period]
+        if period == active_period:
+            text.append(f"[{key}] {label}  ", style="bold #ffb86b")
+        else:
+            text.append(f"{label}  ", style="dim")
+    return text
 
 
 def list_panel(
@@ -190,6 +264,7 @@ def list_panel(
     value_name: str,
     count_name: str,
     border: str,
+    bar: str,
 ) -> Panel:
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
@@ -198,13 +273,13 @@ def list_panel(
     max_value = max((int(row.get(value_name) or 0) for row in rows), default=0)
     for row in rows:
         value = int(row.get(value_name) or 0)
-        table.add_row(label_with_bar(str(row["name"]), value, max_value), fmt(value), fmt(row.get(count_name) or 0))
+        table.add_row(label_with_bar(str(row["name"]), value, max_value, bar), fmt(value), fmt(row.get(count_name) or 0))
     if not rows:
         table.add_row(Text("No Codex data for this period", style="dim"), "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
-def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, border: str) -> Panel:
+def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, border: str, bar: str) -> Panel:
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column(value_key, justify="right")
@@ -213,7 +288,7 @@ def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, bo
     for row in rows:
         value = int(row.get(value_key) or 0)
         table.add_row(
-            label_with_bar(str(row.get("name") or row.get("command")), value, max_value),
+            label_with_bar(str(row.get("name") or row.get("command")), value, max_value, bar),
             fmt(value),
             fmt(row.get("output_tokens_est") or 0),
         )
@@ -234,12 +309,12 @@ def performance_panel(row: dict[str, Any]) -> Panel:
     return Panel(table, title="Performance", title_align="left", border_style="magenta", box=box.ROUNDED)
 
 
-def label_with_bar(label: str, value: int, max_value: int) -> Text:
+def label_with_bar(label: str, value: int, max_value: int, style: str) -> Text:
     width = 12
     filled = int((value / max_value) * width) if max_value else 0
     text = Text()
-    text.append("█" * filled, style="bright_blue")
-    text.append("░" * (width - filled), style="dim")
+    text.append("█" * filled, style=style)
+    text.append("░" * (width - filled), style="#2f3747")
     text.append(" ")
     text.append(label)
     return text

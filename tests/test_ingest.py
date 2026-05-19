@@ -94,7 +94,7 @@ def test_cli_json_report(tmp_path: Path) -> None:
 
 def test_summary_counts_all_tools_even_when_display_is_limited(tmp_path: Path) -> None:
     codex_home = tmp_path / "codex"
-    rows = base_events(total_tokens=0)
+    rows = base_events(total_tokens=120)
     for index in range(13):
         rows.insert(
             3,
@@ -116,6 +116,32 @@ def test_summary_counts_all_tools_even_when_display_is_limited(tmp_path: Path) -
 
     assert data["totals"]["tool_calls"] == 14
     assert len(data["tools"]) == 12
+    assert data["totals"]["cache_hit_percent"] == 10
+
+
+def test_reports_mcp_server_activity(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    rows = base_events(total_tokens=0)
+    rows.insert(
+        3,
+        event(
+            "response_item",
+            {
+                "type": "function_call",
+                "call_id": "call-mcp",
+                "name": "mcp__github__fetch_pr",
+                "arguments": "{}",
+            },
+        ),
+    )
+    write_jsonl(rollout_path(codex_home), rows)
+
+    cache = tmp_path / "cache.sqlite"
+    ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert data["mcp_servers"][0]["name"] == "github"
+    assert data["mcp_servers"][0]["calls"] == 1
 
 
 def test_command_head_skips_environment_assignments() -> None:

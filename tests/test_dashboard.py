@@ -25,6 +25,10 @@ def test_textual_app_mounts_and_renders_fixture(tmp_path) -> None:
         async with app.run_test() as pilot:
             await pilot.pause()
             assert app.query_one("#summary", Static) is not None
+            await pilot.press("t")
+            assert app.period == "today"
+            await pilot.press("7")
+            assert app.period == "7d"
 
     asyncio.run(run_app())
     assert snapshot(cache, "all")["totals"]["total_tokens"] == 123
