@@ -198,6 +198,7 @@ def grouped_sessions(
     key_func: Any,
     *,
     limit: int = 10,
+    sort_key: Any | None = None,
 ) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
@@ -221,21 +222,24 @@ def grouped_sessions(
         groups[key]["sessions"] += 1
     for row in groups.values():
         row["estimated_total_usd"] = round(row["estimated_total_usd"], 6)
-    return sorted(groups.values(), key=lambda item: (-item["estimated_total_usd"], -item["tokens"], item["name"]))[:limit]
+    sort_key = sort_key or cost_sort_key
+    return sorted(groups.values(), key=sort_key)[:limit]
 
 
 def daily_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows = sorted(
-        grouped_sessions(
-            sessions,
-            lambda row: day_key(row["updated_at"] or row["started_at"]),
-            limit=max(len(sessions), 31),
-        ),
-        key=lambda row: row["name"],
+    rows = grouped_sessions(
+        sessions,
+        lambda row: day_key(row["updated_at"] or row["started_at"]),
+        limit=max(len(sessions), 31),
+        sort_key=lambda row: row["name"],
     )
     for row in rows:
         row["name"] = compact_day_label(row["name"])
     return rows[-31:]
+
+
+def cost_sort_key(row: dict[str, Any]) -> tuple[float, int, str]:
+    return (-row["estimated_total_usd"], -row["tokens"], row["name"])
 
 
 def day_key(timestamp: float | None) -> str:
