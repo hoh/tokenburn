@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,46 @@ def test_snapshot_pricing_follows_selected_period(tmp_path: Path) -> None:
 
     assert snapshot(cache, "7d")["pricing"]["estimated_total_usd"] == pytest.approx(0.001055)
     assert snapshot(cache, "all")["pricing"]["estimated_total_usd"] == pytest.approx(0.003165)
+
+
+def test_daily_activity_is_chronological(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+
+    conn = open_cache(cache)
+    try:
+        with conn:
+            insert_priced_session(
+                conn,
+                "later",
+                epoch("2026-01-03"),
+                input_tokens=100,
+                cached_input_tokens=0,
+                output_tokens=1,
+            )
+            insert_priced_session(
+                conn,
+                "earlier",
+                epoch("2026-01-01"),
+                input_tokens=100,
+                cached_input_tokens=0,
+                output_tokens=1,
+            )
+            insert_priced_session(
+                conn,
+                "middle",
+                epoch("2026-01-02"),
+                input_tokens=100,
+                cached_input_tokens=0,
+                output_tokens=1,
+            )
+    finally:
+        conn.close()
+
+    assert [row["name"] for row in snapshot(cache, "all")["daily"]] == ["01-01", "01-02", "01-03"]
+
+
+def epoch(date: str) -> float:
+    return datetime.fromisoformat(date).replace(tzinfo=timezone.utc).timestamp()
 
 
 def insert_priced_session(

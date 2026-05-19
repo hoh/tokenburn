@@ -4,7 +4,7 @@ import asyncio
 
 from textual.widgets import Static
 
-from tokenburn.dashboard import TokenBurnApp
+from tokenburn.dashboard import TokenBurnApp, failure_style
 from tokenburn.reports import snapshot
 from test_ingest import base_events, rollout_path, write_jsonl
 
@@ -32,3 +32,10 @@ def test_textual_app_mounts_and_renders_fixture(tmp_path) -> None:
 
     asyncio.run(run_app())
     assert snapshot(cache, "all")["totals"]["total_tokens"] == 123
+
+
+def test_shell_command_color_reflects_failure_rate() -> None:
+    assert failure_style({"calls": 10, "failures": 0}) == "green"
+    assert failure_style({"calls": 20, "failures": 1}) == "yellow"
+    assert failure_style({"calls": 10, "failures": 2}) == "#ff9f43"
+    assert failure_style({"calls": 10, "failures": 5}) == "bright_red"

@@ -208,6 +208,7 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
             value_key="calls",
             border="bright_red",
             bar="bright_red",
+            failure_colored=True,
         ),
         "mcp": activity_panel("MCP Servers", data["mcp_servers"], value_key="calls", border="magenta", bar="magenta"),
         "performance": performance_panel(data["performance"], data["pricing"], data["period"]),
@@ -284,7 +285,15 @@ def list_panel(
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
-def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, border: str, bar: str) -> Panel:
+def activity_panel(
+    title: str,
+    rows: list[dict[str, Any]],
+    *,
+    value_key: str,
+    border: str,
+    bar: str,
+    failure_colored: bool = False,
+) -> Panel:
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column(value_key, justify="right")
@@ -292,8 +301,15 @@ def activity_panel(title: str, rows: list[dict[str, Any]], *, value_key: str, bo
     max_value = max((int(row.get(value_key) or 0) for row in rows), default=0)
     for row in rows:
         value = int(row.get(value_key) or 0)
+        row_style = failure_style(row) if failure_colored else bar
         table.add_row(
-            label_with_bar(str(row.get("name") or row.get("command")), value, max_value, bar),
+            label_with_bar(
+                str(row.get("name") or row.get("command")),
+                value,
+                max_value,
+                row_style,
+                label_style=row_style if failure_colored else None,
+            ),
             fmt(value),
             fmt(row.get("output_tokens_est") or 0),
         )
@@ -320,14 +336,35 @@ def performance_panel(row: dict[str, Any], pricing: dict[str, Any], period: str)
     return Panel(table, title="Performance & Cost", title_align="left", border_style="magenta", box=box.ROUNDED)
 
 
-def label_with_bar(label: str, value: int, max_value: int, style: str, width: int = 8) -> Text:
+def label_with_bar(
+    label: str,
+    value: int,
+    max_value: int,
+    style: str,
+    width: int = 8,
+    label_style: str | None = None,
+) -> Text:
     filled = int((value / max_value) * width) if max_value else 0
     text = Text()
     text.append("█" * filled, style=style)
     text.append("░" * (width - filled), style="#2f3747")
     text.append(" ")
-    text.append(label)
+    text.append(label, style=label_style)
     return text
+
+
+def failure_style(row: dict[str, Any]) -> str:
+    calls = int(row.get("calls") or 0)
+    failures = int(row.get("failures") or 0)
+    if calls <= 0 or failures <= 0:
+        return "green"
+
+    rate = failures / calls
+    if rate < 0.10:
+        return "yellow"
+    if rate < 0.50:
+        return "#ff9f43"
+    return "bright_red"
 
 
 def fmt(value: Any) -> str:

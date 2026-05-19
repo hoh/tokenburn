@@ -31,7 +31,7 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
         "period": period,
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "totals": totals(sessions, all_tools, all_shells, turns),
-        "daily": grouped_sessions(sessions, lambda row: day_label(row["updated_at"] or row["started_at"])),
+        "daily": daily_sessions(sessions),
         "projects": grouped_sessions(sessions, lambda row: row["project"] or "<unknown>"),
         "task_types": grouped_sessions(sessions, lambda row: row["task_type"] or "unknown"),
         "models": grouped_sessions(sessions, lambda row: row["model"] or row["model_provider"] or "<unknown>"),
@@ -224,6 +224,32 @@ def grouped_sessions(
     return sorted(groups.values(), key=lambda item: (-item["estimated_total_usd"], -item["tokens"], item["name"]))[:limit]
 
 
+def daily_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = sorted(
+        grouped_sessions(
+            sessions,
+            lambda row: day_key(row["updated_at"] or row["started_at"]),
+            limit=max(len(sessions), 31),
+        ),
+        key=lambda row: row["name"],
+    )
+    for row in rows:
+        row["name"] = compact_day_label(row["name"])
+    return rows[-31:]
+
+
+def day_key(timestamp: float | None) -> str:
+    if not timestamp:
+        return "9999-99-99"
+    return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d")
+
+
+def compact_day_label(value: str) -> str:
+    if value == "9999-99-99":
+        return "<unknown>"
+    return value[5:]
+
+
 def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> dict[str, int]:
     durations = [int(row["duration_ms"]) for row in turns if row.get("duration_ms") is not None]
     ttft = [int(row["time_to_first_token_ms"]) for row in turns if row.get("time_to_first_token_ms") is not None]
@@ -234,12 +260,6 @@ def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> di
         "shell_duration_ms": sum_int(shells, "duration_ms"),
         "failed_shell_commands": sum_int(shells, "failures"),
     }
-
-
-def day_label(timestamp: float | None) -> str:
-    if not timestamp:
-        return "<unknown>"
-    return datetime.fromtimestamp(timestamp).strftime("%m-%d")
 
 
 def average(values: list[int]) -> int:
