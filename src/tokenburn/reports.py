@@ -133,7 +133,7 @@ def tool_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
         GROUP BY t.name
         ORDER BY calls DESC, output_tokens_est DESC
     """
-    return [dict(row) for row in conn.execute(query, (cutoff,))]
+    return fetch_rows(conn, query, cutoff)
 
 
 def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
@@ -152,7 +152,7 @@ def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
         GROUP BY COALESCE(command_head, '<unknown>')
         ORDER BY calls DESC, output_tokens_est DESC
     """
-    return [dict(row) for row in conn.execute(query, (cutoff,))]
+    return fetch_rows(conn, query, cutoff)
 
 
 def shell_failure_reason_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
@@ -173,7 +173,7 @@ def shell_failure_reason_rows(conn: sqlite3.Connection, cutoff: float) -> list[d
         ORDER BY failures DESC, output_tokens_est DESC
         LIMIT 10
     """
-    return [dict(row) for row in conn.execute(query, (cutoff,))]
+    return fetch_rows(conn, query, cutoff)
 
 
 def shell_failure_command_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
@@ -195,7 +195,7 @@ def shell_failure_command_rows(conn: sqlite3.Connection, cutoff: float) -> list[
         ORDER BY failures DESC, output_tokens_est DESC
         LIMIT 12
     """
-    return [dict(row) for row in conn.execute(query, (cutoff,))]
+    return fetch_rows(conn, query, cutoff)
 
 
 def shell_failure_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
@@ -218,7 +218,7 @@ def shell_failure_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str
         ORDER BY COALESCE(c.ts, s.updated_at, s.started_at, 0) DESC
         LIMIT 20
     """
-    rows = [dict(row) for row in conn.execute(query, (cutoff,))]
+    rows = fetch_rows(conn, query, cutoff)
     for row in rows:
         row["time"] = time_label(row["ts"])
     return rows
@@ -231,7 +231,7 @@ def turn_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
         FROM turns
         WHERE COALESCE(completed_at, started_at, 0) >= ?
     """
-    return [dict(row) for row in conn.execute(query, (cutoff,))]
+    return fetch_rows(conn, query, cutoff)
 
 
 def totals(
@@ -383,3 +383,8 @@ def average(values: list[int]) -> int:
 def sum_int(rows: list[dict[str, Any]], key: str) -> int:
     """Centralize tolerant integer aggregation for sparse SQLite rows."""
     return sum(int(row.get(key) or 0) for row in rows)
+
+
+def fetch_rows(conn: sqlite3.Connection, query: str, *params: Any) -> list[dict[str, Any]]:
+    """Keep report functions focused on SQL intent instead of row conversion."""
+    return [dict(row) for row in conn.execute(query, params)]
