@@ -83,6 +83,8 @@ class TokenBurnApp(App[None]):
         ("3", "set_period('30d')", "30 Days"),
         ("m", "set_period('month')", "Month"),
         ("a", "set_period('all')", "All"),
+        ("o", "set_view('overview')", "Overview"),
+        ("f", "set_view('shell-failures')", "Failures"),
     ]
 
     def __init__(
@@ -100,22 +102,13 @@ class TokenBurnApp(App[None]):
         self.state_db = state_db
         self.period = period
         self.refresh_interval = refresh_interval
+        self.view = "overview"
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="dashboard"):
             yield Static(id="tabs", classes="tabs")
             yield Static(id="summary", classes="panel full")
-            with Horizontal(classes="row"):
-                yield Static(id="daily", classes="panel")
-                yield Static(id="projects", classes="panel")
-            with Horizontal(classes="row"):
-                yield Static(id="task-types", classes="panel")
-                yield Static(id="models", classes="panel")
-            with Horizontal(classes="row"):
-                yield Static(id="tools", classes="panel")
-                yield Static(id="shells", classes="panel")
-            yield Static(id="mcp", classes="panel full")
-            yield Static(id="performance", classes="panel full")
+            yield Static(id="content", classes="panel full")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -133,18 +126,35 @@ class TokenBurnApp(App[None]):
         self.period = period
         self.refresh_dashboard()
 
+    def action_set_view(self, view: str) -> None:
+        self.view = view
+        self.refresh_dashboard()
+
     def update_layout_class(self) -> None:
         self.set_class(self.size.width < 120, "narrow")
 
     def refresh_dashboard(self) -> None:
         ingest(self.cache_path, codex_home=self.codex_home, state_db=self.state_db)
-        for widget_id, renderable in renderables(snapshot(self.cache_path, self.period)).items():
-            self.query_one(f"#{widget_id}", Static).update(renderable)
+        data = snapshot(self.cache_path, self.period)
+        parts = renderables(data, self.view)
+        self.query_one("#tabs", Static).update(parts["tabs"])
+        self.query_one("#summary", Static).update(parts["summary"])
+        self.query_one("#content", Static).update(body(parts, self.size.width, self.view))
 
 
-def render(data: dict[str, Any], width: int | None = None) -> Group:
-    parts = renderables(data)
-    output = [parts["tabs"], parts["summary"]]
+def render(data: dict[str, Any], width: int | None = None, view: str = "overview") -> Group:
+    parts = renderables(data, view)
+    return Group(parts["tabs"], parts["summary"], body(parts, width, view))
+
+
+def body(parts: dict[str, Any], width: int | None, view: str) -> Group:
+    if view == "shell-failures":
+        return shell_failures_body(parts, width)
+    return overview_body(parts, width)
+
+
+def overview_body(parts: dict[str, Any], width: int | None) -> Group:
+    output = []
     if width is not None and width < 120:
         output.extend(
             [
@@ -167,9 +177,18 @@ def render(data: dict[str, Any], width: int | None = None) -> Group:
     return Group(*output)
 
 
-def renderables(data: dict[str, Any]) -> dict[str, Any]:
+def shell_failures_body(parts: dict[str, Any], width: int | None) -> Group:
+    if width is not None and width < 120:
+        return Group(parts["failure-reasons"], parts["failure-commands"], parts["failure-details"])
+    return Group(
+        two_column_stack(parts["failure-reasons"], parts["failure-commands"]),
+        parts["failure-details"],
+    )
+
+
+def renderables(data: dict[str, Any], view: str = "overview") -> dict[str, Any]:
     parts = {
-        "tabs": tabs(data["period"]),
+        "tabs": tabs(data["period"], view),
         "summary": summary_panel(data),
     }
     for widget_id, title, data_key, border, bar in SESSION_PANELS:
@@ -184,6 +203,9 @@ def renderables(data: dict[str, Any]) -> dict[str, Any]:
             failure_colored=failure_colored,
         )
     parts["performance"] = performance_panel(data["performance"], data["pricing"], data["period"])
+    parts["failure-reasons"] = failure_reasons_panel(data["shell_failure_reasons"])
+    parts["failure-commands"] = failure_commands_panel(data["shell_failure_commands"])
+    parts["failure-details"] = failure_details_panel(data["shell_failures"])
     return parts
 
 
@@ -215,8 +237,14 @@ def summary_panel(data: dict[str, Any]) -> Panel:
     return Panel(text, border_style="#ff5c8a", box=box.ROUNDED)
 
 
-def tabs(active_period: str) -> Text:
+def tabs(active_period: str, active_view: str) -> Text:
     text = Text()
+    for key, view, label in [("o", "overview", "Overview"), ("f", "shell-failures", "Shell Failures")]:
+        if view == active_view:
+            text.append(f"[{key}] {label}  ", style="bold #ffb86b")
+        else:
+            text.append(f"{label}  ", style="dim")
+    text.append("|  ", style="dim")
     for key, period in [("t", "today"), ("7", "7d"), ("3", "30d"), ("m", "month"), ("a", "all")]:
         label = PERIOD_LABELS[period]
         if period == active_period:
@@ -288,6 +316,73 @@ def activity_panel(
     if not rows:
         table.add_row(Text("No activity for this period", style="dim"), "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
+
+
+def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
+    table = Table(box=None, expand=True, padding=(0, 1))
+    table.add_column("reason", ratio=3, overflow="ellipsis")
+    table.add_column("fail", justify="right", style="bright_red")
+    table.add_column("cmds", justify="right")
+    table.add_column("duration", justify="right", style="magenta")
+    for row in rows:
+        table.add_row(
+            str(row["reason"]),
+            fmt(row["failures"]),
+            fmt(row["commands"]),
+            duration(row["duration_ms"]),
+        )
+    if not rows:
+        table.add_row(Text("No failed shell commands for this period", style="dim"), "", "", "")
+    return Panel(table, title="Failure Reasons", title_align="left", border_style="bright_red", box=box.ROUNDED)
+
+
+def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
+    table = Table(box=None, expand=True, padding=(0, 1))
+    table.add_column("command", ratio=2, overflow="ellipsis")
+    table.add_column("reason", ratio=3, overflow="ellipsis")
+    table.add_column("fail", justify="right", style="bright_red")
+    table.add_column("exit", justify="right")
+    max_value = max_failures(rows)
+    for row in rows:
+        table.add_row(
+            label_with_bar(str(row["command"]), int(row["failures"] or 0), max_value, "bright_red"),
+            str(row["reason"]),
+            fmt(row["failures"]),
+            str(row["exit_codes"] or ""),
+        )
+    if not rows:
+        table.add_row(Text("No failed shell commands for this period", style="dim"), "", "", "")
+    return Panel(table, title="Failed Commands", title_align="left", border_style="bright_red", box=box.ROUNDED)
+
+
+def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
+    table = Table(box=None, expand=True, padding=(0, 1))
+    table.add_column("time", width=11)
+    table.add_column("command", ratio=3, overflow="fold")
+    table.add_column("reason", ratio=2, overflow="ellipsis")
+    table.add_column("exit", justify="right")
+    table.add_column("duration", justify="right", style="magenta")
+    table.add_column("project", ratio=2, overflow="ellipsis")
+    for row in rows:
+        table.add_row(
+            str(row["time"]),
+            one_line(row["command_text"]),
+            str(row["reason"]),
+            str(row["exit_code"]),
+            duration(row["duration_ms"]),
+            str(row["project"]),
+        )
+    if not rows:
+        table.add_row(Text("No failed shell commands for this period", style="dim"), "", "", "", "", "")
+    return Panel(table, title="Recent Failed Shell Commands", title_align="left", border_style="bright_red", box=box.ROUNDED)
+
+
+def max_failures(rows: list[dict[str, Any]]) -> int:
+    return max((int(row.get("failures") or 0) for row in rows), default=0)
+
+
+def one_line(value: Any) -> str:
+    return " ".join(str(value).split())
 
 
 def performance_panel(row: dict[str, Any], pricing: dict[str, Any], period: str) -> Panel:

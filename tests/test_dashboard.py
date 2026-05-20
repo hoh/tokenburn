@@ -29,6 +29,10 @@ def test_textual_app_mounts_and_renders_fixture(tmp_path) -> None:
             assert app.period == "today"
             await pilot.press("7")
             assert app.period == "7d"
+            await pilot.press("f")
+            assert app.view == "shell-failures"
+            await pilot.press("o")
+            assert app.view == "overview"
 
     asyncio.run(run_app())
     assert snapshot(cache, "all")["totals"]["total_tokens"] == 123

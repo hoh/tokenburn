@@ -529,21 +529,23 @@ def record_shell_end(
 ) -> None:
     call_id = str(payload.get("call_id") or "")
     command = command_from_end_event(payload) or None
+    output = shell_output(payload)
     output_chars = text_len(payload.get("aggregated_output")) + text_len(payload.get("stdout")) + text_len(payload.get("stderr"))
     duration_ms = duration_to_ms(payload.get("duration"))
     conn.execute(
         """
         INSERT INTO shell_commands(
             session_id, call_id, source_path, turn_id, ts, cwd, command, command_head,
-            status, exit_code, duration_ms, output_chars, output_tokens_est
+            status, exit_code, failure_reason, duration_ms, output_chars, output_tokens_est
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id, call_id) DO UPDATE SET
             cwd = COALESCE(excluded.cwd, shell_commands.cwd),
             command = COALESCE(excluded.command, shell_commands.command),
             command_head = COALESCE(excluded.command_head, shell_commands.command_head),
             status = COALESCE(excluded.status, shell_commands.status),
             exit_code = COALESCE(excluded.exit_code, shell_commands.exit_code),
+            failure_reason = COALESCE(excluded.failure_reason, shell_commands.failure_reason),
             duration_ms = COALESCE(excluded.duration_ms, shell_commands.duration_ms),
             output_chars = MAX(excluded.output_chars, shell_commands.output_chars),
             output_tokens_est = MAX(excluded.output_tokens_est, shell_commands.output_tokens_est)
@@ -559,6 +561,7 @@ def record_shell_end(
             command_head(command),
             payload.get("status"),
             payload.get("exit_code"),
+            shell_failure_reason(command, payload.get("status"), payload.get("exit_code"), output),
             duration_ms,
             output_chars,
             estimate_tokens(output_chars),
@@ -623,11 +626,76 @@ def to_epoch_from_file(path: Path) -> float | None:
 
 
 def text_len(value: Any) -> int:
+    return len(text_value(value))
+
+
+def text_value(value: Any) -> str:
     if value is None:
-        return 0
+        return ""
     if isinstance(value, str):
-        return len(value)
-    return len(json.dumps(value, ensure_ascii=False, sort_keys=True))
+        return value
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def shell_output(payload: dict[str, Any]) -> str:
+    return "\n".join(
+        text
+        for text in (
+            text_value(payload.get("aggregated_output")),
+            text_value(payload.get("stdout")),
+            text_value(payload.get("stderr")),
+        )
+        if text
+    )
+
+
+def shell_failure_reason(command: str | None, status: Any, exit_code: Any, output: str) -> str | None:
+    try:
+        code = int(exit_code)
+    except (TypeError, ValueError):
+        return None
+    if code == 0:
+        return None
+
+    head = command_head(command) or "<unknown>"
+    command_text = (command or "").lower()
+    text = output.lower()
+
+    if head in {"pkill", "kill"} and "|| true" in command_text:
+        return "cleanup command interrupted"
+    if code in {-1, 124, 137, 143} or str(status).lower() in {"timeout", "timed_out", "cancelled"}:
+        return "interrupted or timed out"
+    if code == 127 or "command not found" in text:
+        return "missing command"
+    if "permission denied" in text:
+        return "permission denied"
+    if "no such file or directory" in text:
+        return "missing path"
+    if "database is busy" in text or "database is locked" in text:
+        return "locked resource"
+    if "nix " in command_text or "nix-" in command_text:
+        return "nix command failed"
+    if head in {"which", "command"} or "command -v" in command_text:
+        return "missing command"
+    if head in {"find", "lsof", "ps", "rg"} and code == 1 and not text.strip():
+        return "no matches"
+    if head == "ss" and code == 1:
+        return "cleanup command had no target"
+    if head == "git" and code == 129:
+        return "git usage error"
+    if head == "git" and code == 128:
+        return "git repository error"
+    if head == "git" and code == 1:
+        return "git command failed"
+    if head in {"pytest", "integration-test"} or "pytest" in command_text:
+        return "tests failed"
+    if head in {"ruff", "mypy", "eslint"}:
+        return "lint or typecheck failed"
+    if head in {"nix", "nix-env", "nixos-rebuild"}:
+        return "nix command failed"
+    if head in {"npm", "npx", "node", "python", "python3"}:
+        return "runtime or script error"
+    return f"exit {code}"
 
 
 def estimate_tokens(chars: int) -> int:

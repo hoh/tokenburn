@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS shell_commands (
     command_head TEXT,
     status TEXT,
     exit_code INTEGER,
+    failure_reason TEXT,
     duration_ms INTEGER,
     output_chars INTEGER NOT NULL DEFAULT 0,
     output_tokens_est INTEGER NOT NULL DEFAULT 0,
@@ -109,7 +110,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(name);
 CREATE INDEX IF NOT EXISTS idx_shell_commands_head ON shell_commands(command_head);
 """
 
-CACHE_VERSION = 2
+CACHE_VERSION = 4
 
 
 def open_cache(path: Path) -> sqlite3.Connection:

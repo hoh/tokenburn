@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tokenburn.codex import command_head, ingest
+from tokenburn.codex import command_head, ingest, shell_failure_reason
 from tokenburn.reports import snapshot
 
 
@@ -146,8 +146,61 @@ def test_reports_mcp_server_activity(tmp_path: Path) -> None:
     assert data["mcp_servers"][0]["calls"] == 1
 
 
+def test_reports_shell_failure_reasons(tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    rows = base_events(total_tokens=120)
+    rows.insert(
+        3,
+        event(
+            "response_item",
+            {
+                "type": "function_call",
+                "call_id": "call-failed",
+                "name": "exec_command",
+                "arguments": json.dumps({"cmd": "pytest -q"}),
+            },
+        ),
+    )
+    rows.insert(
+        4,
+        event(
+            "event_msg",
+            {
+                "type": "exec_command_end",
+                "turn_id": "turn-1",
+                "call_id": "call-failed",
+                "cwd": "/tmp/project",
+                "command": ["/bin/bash", "-lc", "pytest -q"],
+                "parsed_cmd": [{"cmd": "pytest", "type": "pytest"}],
+                "duration": {"secs": 2, "nanos": 0},
+                "status": "failed",
+                "exit_code": 1,
+                "aggregated_output": "FAILED tests/test_app.py",
+                "stdout": "",
+                "stderr": "",
+            },
+        ),
+    )
+    write_jsonl(rollout_path(codex_home), rows)
+
+    cache = tmp_path / "cache.sqlite"
+    ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert data["shell_failure_reasons"][0]["reason"] == "tests failed"
+    assert data["shell_failure_commands"][0]["command"] == "pytest"
+    assert data["shell_failures"][0]["reason"] == "tests failed"
+
+
 def test_command_head_skips_environment_assignments() -> None:
     assert command_head("PYTHONPATH=src python3 -m tokenburn") == "python3"
+
+
+def test_classifies_shell_failure_reasons() -> None:
+    assert shell_failure_reason("rg missing", "failed", 1, "") == "no matches"
+    assert shell_failure_reason("cd /repo && nix build .#default", "failed", 1, "error: failed") == "nix command failed"
+    assert shell_failure_reason("git diff --bad", "failed", 129, "") == "git usage error"
+    assert shell_failure_reason("missing-tool", "failed", 127, "command not found") == "missing command"
 
 
 def rollout_path(codex_home: Path) -> Path:

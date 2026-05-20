@@ -24,6 +24,9 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
         all_tools = tool_rows(conn, cutoff)
         all_shells = shell_rows(conn, cutoff)
         turns = turn_rows(conn, cutoff)
+        failure_reasons = shell_failure_reason_rows(conn, cutoff)
+        failure_commands = shell_failure_command_rows(conn, cutoff)
+        failures = shell_failure_rows(conn, cutoff)
     finally:
         conn.close()
 
@@ -38,6 +41,9 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
         "tools": all_tools[:12],
         "mcp_servers": mcp_rows(all_tools),
         "shell_commands": all_shells[:12],
+        "shell_failure_reasons": failure_reasons,
+        "shell_failure_commands": failure_commands,
+        "shell_failures": failures,
         "performance": performance(turns, all_shells),
         "pricing": estimate_sessions_cost(sessions),
     }
@@ -140,6 +146,72 @@ def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
         ORDER BY calls DESC, output_tokens_est DESC
     """
     return [dict(row) for row in conn.execute(query, (cutoff,))]
+
+
+def shell_failure_reason_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        SELECT
+            COALESCE(failure_reason, '<unknown>') AS reason,
+            COUNT(*) AS failures,
+            COUNT(DISTINCT COALESCE(command_head, '<unknown>')) AS commands,
+            SUM(COALESCE(duration_ms, 0)) AS duration_ms,
+            SUM(output_tokens_est) AS output_tokens_est
+        FROM shell_commands AS c
+        JOIN sessions AS s ON s.id = c.session_id
+        WHERE COALESCE(c.ts, s.updated_at, s.started_at, 0) >= ?
+          AND c.exit_code IS NOT NULL
+          AND c.exit_code != 0
+        GROUP BY COALESCE(failure_reason, '<unknown>')
+        ORDER BY failures DESC, output_tokens_est DESC
+        LIMIT 10
+    """
+    return [dict(row) for row in conn.execute(query, (cutoff,))]
+
+
+def shell_failure_command_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        SELECT
+            COALESCE(command_head, '<unknown>') AS command,
+            COALESCE(failure_reason, '<unknown>') AS reason,
+            GROUP_CONCAT(DISTINCT exit_code) AS exit_codes,
+            COUNT(*) AS failures,
+            SUM(COALESCE(duration_ms, 0)) AS duration_ms,
+            SUM(output_tokens_est) AS output_tokens_est
+        FROM shell_commands AS c
+        JOIN sessions AS s ON s.id = c.session_id
+        WHERE COALESCE(c.ts, s.updated_at, s.started_at, 0) >= ?
+          AND c.exit_code IS NOT NULL
+          AND c.exit_code != 0
+        GROUP BY COALESCE(command_head, '<unknown>'), COALESCE(failure_reason, '<unknown>')
+        ORDER BY failures DESC, output_tokens_est DESC
+        LIMIT 12
+    """
+    return [dict(row) for row in conn.execute(query, (cutoff,))]
+
+
+def shell_failure_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    query = """
+        SELECT
+            c.ts,
+            COALESCE(c.command_head, '<unknown>') AS command,
+            COALESCE(c.failure_reason, '<unknown>') AS reason,
+            c.exit_code,
+            c.status,
+            COALESCE(c.duration_ms, 0) AS duration_ms,
+            COALESCE(s.project, c.cwd, '<unknown>') AS project,
+            COALESCE(c.command, '<unknown>') AS command_text
+        FROM shell_commands AS c
+        JOIN sessions AS s ON s.id = c.session_id
+        WHERE COALESCE(c.ts, s.updated_at, s.started_at, 0) >= ?
+          AND c.exit_code IS NOT NULL
+          AND c.exit_code != 0
+        ORDER BY COALESCE(c.ts, s.updated_at, s.started_at, 0) DESC
+        LIMIT 20
+    """
+    rows = [dict(row) for row in conn.execute(query, (cutoff,))]
+    for row in rows:
+        row["time"] = time_label(row["ts"])
+    return rows
 
 
 def turn_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
@@ -252,6 +324,12 @@ def compact_day_label(value: str) -> str:
     if value == "9999-99-99":
         return "<unknown>"
     return value[5:]
+
+
+def time_label(timestamp: float | None) -> str:
+    if not timestamp:
+        return "<unknown>"
+    return datetime.fromtimestamp(timestamp).strftime("%m-%d %H:%M")
 
 
 def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> dict[str, int]:

@@ -37,6 +37,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             render(
                 read_snapshot(cache_path, codex_home, state_db, args.period),
                 console.size.width,
+                args.view,
             )
         )
         return 0
@@ -64,6 +65,7 @@ def parser() -> argparse.ArgumentParser:
         description="Track local OpenAI Codex token usage and tool activity.",
     )
     result.add_argument("--period", choices=PERIODS, default="7d")
+    result.add_argument("--view", choices=("overview", "shell-failures"), default="overview")
     result.add_argument("--once", action="store_true", help="render one dashboard snapshot and exit")
     result.add_argument("--json", action="store_true", help="emit stable JSON instead of a dashboard")
     result.add_argument("--refresh", type=float, default=5.0, help="live dashboard refresh interval in seconds")
