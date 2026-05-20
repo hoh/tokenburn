@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from rich import box
@@ -10,7 +11,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.widgets import Footer, Static
 
 from .codex import ingest
@@ -94,9 +95,9 @@ class TokenBurnApp(App[None]):
     def __init__(
         self,
         *,
-        cache_path: Any,
-        codex_home: Any,
-        state_db: Any,
+        cache_path: Path,
+        codex_home: Path,
+        state_db: Path | None,
         period: str,
         refresh_interval: float,
     ) -> None:
@@ -253,7 +254,7 @@ def summary_panel(data: dict[str, Any]) -> Panel:
     text.append(f"{fmt(totals['cached_input_tokens'])} cached  ", style="cyan")
     text.append(f"{fmt(totals['output_tokens'])} out  ", style="green")
     text.append(f"{fmt(totals['reasoning_output_tokens'])} reasoning", style="#ff5c8a")
-    return Panel(text, border_style="#ff5c8a", box=box.ROUNDED)
+    return panel(text, "#ff5c8a")
 
 
 def tabs(active_period: str, active_view: str) -> Text:
@@ -304,7 +305,7 @@ def list_panel(
             duration(row.get("duration_ms") or 0),
             fmt(row.get(count_name) or 0),
         )
-    return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
+    return panel(table, border, title)
 
 
 def activity_panel(
@@ -339,7 +340,7 @@ def activity_panel(
             fmt(value),
             fmt(row.get("output_tokens_est") or 0),
         )
-    return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
+    return panel(table, border, title)
 
 
 def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
@@ -359,7 +360,7 @@ def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
             fmt(row["commands"]),
             duration(row["duration_ms"]),
         )
-    return Panel(table, title="Failure Reasons", title_align="left", border_style="bright_red", box=box.ROUNDED)
+    return panel(table, "bright_red", "Failure Reasons")
 
 
 def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
@@ -380,7 +381,7 @@ def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
             fmt(row["failures"]),
             str(row["exit_codes"] or ""),
         )
-    return Panel(table, title="Failed Commands", title_align="left", border_style="bright_red", box=box.ROUNDED)
+    return panel(table, "bright_red", "Failed Commands")
 
 
 def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
@@ -404,12 +405,12 @@ def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
             duration(row["duration_ms"]),
             str(row["project"]),
         )
-    return Panel(table, title="Recent Failed Shell Commands", title_align="left", border_style="bright_red", box=box.ROUNDED)
+    return panel(table, "bright_red", "Recent Failed Shell Commands")
 
 
 def empty_panel(title: str, message: str, border: str) -> Panel:
     """Keep empty states readable instead of forcing them through dense tables."""
-    return Panel(Text(message, style="dim"), title=title, title_align="left", border_style=border, box=box.ROUNDED)
+    return panel(Text(message, style="dim"), border, title)
 
 
 def max_failures(rows: list[dict[str, Any]]) -> int:
@@ -438,7 +439,16 @@ def performance_panel(row: dict[str, Any], pricing: dict[str, Any], period: str)
     if pricing["unpriced_sessions"]:
         table.add_row("unpriced sessions", fmt(pricing["unpriced_sessions"]))
         table.add_row("unpriced models", Text(", ".join(pricing["unpriced_models"]), style="dim"))
-    return Panel(table, title="Performance & Cost", title_align="left", border_style="magenta", box=box.ROUNDED)
+    return panel(table, "magenta", "Performance & Cost")
+
+
+def panel(content: Any, border: str, title: str | None = None) -> Panel:
+    """Keep shared panel chrome in one place so builders focus on content."""
+    options: dict[str, Any] = {"border_style": border, "box": box.ROUNDED}
+    if title is not None:
+        options["title"] = title
+        options["title_align"] = "left"
+    return Panel(content, **options)
 
 
 def label_with_bar(
