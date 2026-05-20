@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Exercise real Codex sessions to keep TokenBurn honest against live logs."""
+
 from __future__ import annotations
 
 import argparse
@@ -20,6 +22,7 @@ from tokenburn.reports import snapshot
 
 
 def main() -> int:
+    """Run the profiles users care about and report whether ingestion matched them."""
     args = parser().parse_args()
     codex_home = args.codex_home.expanduser()
     profiles = [None, "qwen36-llamacpp"] if args.profile is None else args.profile
@@ -33,6 +36,7 @@ def main() -> int:
 
 
 def run_case(profile: str | None, codex_home: Path, timeout: int) -> dict[str, Any]:
+    """Create one traceable Codex session and compare it with TokenBurn's cache."""
     marker = f"TOKENBURN_LIVE_CHECK_{uuid.uuid4().hex}"
     started = time.time()
     cmd = [
@@ -103,6 +107,7 @@ def run_case(profile: str | None, codex_home: Path, timeout: int) -> dict[str, A
 
 
 def find_rollout(codex_home: Path, marker: str, started: float) -> Path | None:
+    """Find the rollout written by this check without scanning historical logs."""
     sessions = codex_home / "sessions"
     if not sessions.exists():
         return None
@@ -121,6 +126,7 @@ def find_rollout(codex_home: Path, marker: str, started: float) -> Path | None:
 
 
 def parse_rollout(path: Path) -> dict[str, Any]:
+    """Read the source facts needed to validate TokenBurn's derived session row."""
     details: dict[str, Any] = {"source_path": str(path), "token_total": 0}
     with path.open("rb") as handle:
         for raw in handle:
@@ -142,6 +148,7 @@ def parse_rollout(path: Path) -> dict[str, Any]:
 
 
 def session_from_cache(cache: Path, rollout: Path) -> sqlite3.Row | None:
+    """Verify the exact rollout was ingested instead of relying on aggregate totals."""
     conn = sqlite3.connect(cache)
     conn.row_factory = sqlite3.Row
     try:
@@ -151,10 +158,12 @@ def session_from_cache(cache: Path, rollout: Path) -> sqlite3.Row | None:
 
 
 def outcome(label: str, ok: bool, message: str, *, skipped: bool = False) -> dict[str, Any]:
+    """Return script-friendly status while keeping console output human-readable."""
     return {"ok": ok, "skipped": skipped, "summary": f"{label}: {message}"}
 
 
 def parser() -> argparse.ArgumentParser:
+    """Keep live validation configurable without adding project-wide settings."""
     result = argparse.ArgumentParser(description="Compare live Codex output with TokenBurn ingestion.")
     result.add_argument("--codex-home", type=Path, default=default_codex_home())
     result.add_argument("--profile", action="append", help="profile to run; repeatable")

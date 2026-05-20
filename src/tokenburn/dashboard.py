@@ -1,3 +1,5 @@
+"""Render TokenBurn's report as a dense terminal dashboard."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -38,6 +40,8 @@ ACTIVITY_PANELS = (
 
 
 class TokenBurnApp(App[None]):
+    """Keep the live dashboard aligned with the one-shot terminal render."""
+
     CSS = """
     Screen {
         background: #111827;
@@ -96,6 +100,7 @@ class TokenBurnApp(App[None]):
         period: str,
         refresh_interval: float,
     ) -> None:
+        """Carry data-source settings so refreshes can follow the active Codex home."""
         super().__init__()
         self.cache_path = cache_path
         self.codex_home = codex_home
@@ -105,6 +110,7 @@ class TokenBurnApp(App[None]):
         self.view = "overview"
 
     def compose(self) -> ComposeResult:
+        """Reserve stable regions so refreshes update content without reshaping the UI."""
         with VerticalScroll(id="dashboard"):
             yield Static(id="tabs", classes="tabs")
             yield Static(id="summary", classes="panel full")
@@ -112,28 +118,35 @@ class TokenBurnApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        """Load data immediately because the dashboard is an operational status screen."""
         self.update_layout_class()
         self.refresh_dashboard()
         self.set_interval(self.refresh_interval, self.refresh_dashboard)
 
     def on_resize(self) -> None:
+        """Adapt density when the terminal crosses the wide-layout threshold."""
         self.update_layout_class()
 
     def action_refresh(self) -> None:
+        """Let users force a read after running Codex in another terminal."""
         self.refresh_dashboard()
 
     def action_set_period(self, period: str) -> None:
+        """Make period changes recompute the report instead of filtering stale panels."""
         self.period = period
         self.refresh_dashboard()
 
     def action_set_view(self, view: str) -> None:
+        """Keep reliability analysis available without leaving the dashboard."""
         self.view = view
         self.refresh_dashboard()
 
     def update_layout_class(self) -> None:
+        """Switch layout strategy based on scanability rather than fixed terminal sizes."""
         self.set_class(self.size.width < 120, "narrow")
 
     def refresh_dashboard(self) -> None:
+        """Ingest before rendering so the UI follows Codex's append-only logs."""
         ingest(self.cache_path, codex_home=self.codex_home, state_db=self.state_db)
         data = snapshot(self.cache_path, self.period)
         parts = renderables(data, self.view)
@@ -143,17 +156,20 @@ class TokenBurnApp(App[None]):
 
 
 def render(data: dict[str, Any], width: int | None = None, view: str = "overview") -> Group:
+    """Support screenshots and logs with the same panels used by the live TUI."""
     parts = renderables(data, view)
     return Group(parts["tabs"], parts["summary"], body(parts, width, view))
 
 
 def body(parts: dict[str, Any], width: int | None, view: str) -> Group:
+    """Route selected views without duplicating period and summary rendering."""
     if view == "shell-failures":
         return shell_failures_body(parts, width)
     return overview_body(parts, width)
 
 
 def overview_body(parts: dict[str, Any], width: int | None) -> Group:
+    """Keep the main view optimized for comparing usage across dimensions."""
     output = []
     if width is not None and width < 120:
         output.extend(
@@ -178,6 +194,7 @@ def overview_body(parts: dict[str, Any], width: int | None) -> Group:
 
 
 def shell_failures_body(parts: dict[str, Any], width: int | None) -> Group:
+    """Give failures a focused view so reliability issues are not buried in totals."""
     if width is not None and width < 120:
         return Group(parts["failure-reasons"], parts["failure-commands"], parts["failure-details"])
     return Group(
@@ -187,6 +204,7 @@ def shell_failures_body(parts: dict[str, Any], width: int | None) -> Group:
 
 
 def renderables(data: dict[str, Any], view: str = "overview") -> dict[str, Any]:
+    """Build panels from report data once so Textual and one-shot output agree."""
     parts = {
         "tabs": tabs(data["period"], view),
         "summary": summary_panel(data),
@@ -210,7 +228,7 @@ def renderables(data: dict[str, Any], view: str = "overview") -> dict[str, Any]:
 
 
 def two_column_stack(left: Group, right: Group) -> Table:
-    """Independent columns avoid row-height gaps on wide terminals."""
+    """Keep wide terminals dense without coupling unrelated panel heights."""
     grid = Table.grid(expand=True)
     grid.add_column(ratio=1)
     grid.add_column(width=2)
@@ -220,6 +238,7 @@ def two_column_stack(left: Group, right: Group) -> Table:
 
 
 def summary_panel(data: dict[str, Any]) -> Panel:
+    """Put the period's cost drivers in the first scan line."""
     totals = data["totals"]
     text = Text()
     text.append("TokenBurn", style="bold #ff5c8a")
@@ -238,6 +257,7 @@ def summary_panel(data: dict[str, Any]) -> Panel:
 
 
 def tabs(active_period: str, active_view: str) -> Text:
+    """Expose the important filters as visible keyboard affordances."""
     text = Text()
     for key, view, label in [("o", "overview", "Overview"), ("f", "shell-failures", "Shell Failures")]:
         if view == active_view:
@@ -262,6 +282,7 @@ def list_panel(
     border: str,
     bar: str,
 ) -> Panel:
+    """Use a shared shape for session groupings so comparisons stay consistent."""
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column("in", justify="right", style="blue")
@@ -294,6 +315,7 @@ def activity_panel(
     bar: str,
     failure_colored: bool = False,
 ) -> Panel:
+    """Rank operational activity by call volume while preserving output pressure."""
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column(value_key, justify="right")
@@ -319,6 +341,7 @@ def activity_panel(
 
 
 def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
+    """Start failure analysis with causes instead of noisy individual commands."""
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("reason", ratio=3, overflow="ellipsis")
     table.add_column("fail", justify="right", style="bright_red")
@@ -337,6 +360,7 @@ def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
 
 
 def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
+    """Show which command families turn failure causes into repeated waste."""
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("command", ratio=2, overflow="ellipsis")
     table.add_column("reason", ratio=3, overflow="ellipsis")
@@ -356,6 +380,7 @@ def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
 
 
 def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
+    """Keep concrete recent examples available for debugging reliability patterns."""
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("time", width=11)
     table.add_column("command", ratio=3, overflow="fold")
@@ -378,14 +403,17 @@ def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
 
 
 def max_failures(rows: list[dict[str, Any]]) -> int:
+    """Scale failure bars against the period's worst offender."""
     return max((int(row.get("failures") or 0) for row in rows), default=0)
 
 
 def one_line(value: Any) -> str:
+    """Preserve command text while making it fit terminal tables."""
     return " ".join(str(value).split())
 
 
 def performance_panel(row: dict[str, Any], pricing: dict[str, Any], period: str) -> Panel:
+    """Pair speed and estimated spend so productivity and cost stay connected."""
     table = Table(box=None, expand=True)
     table.add_column("metric", style="dim")
     table.add_column("value", justify="right")
@@ -411,6 +439,7 @@ def label_with_bar(
     width: int = 8,
     label_style: str | None = None,
 ) -> Text:
+    """Make ranking visible without depending on color alone."""
     filled = int((value / max_value) * width) if max_value else 0
     text = Text()
     text.append("█" * filled, style=style)
@@ -421,6 +450,7 @@ def label_with_bar(
 
 
 def failure_style(row: dict[str, Any]) -> str:
+    """Color shell commands by failure rate because raw counts hide reliability."""
     calls = int(row.get("calls") or 0)
     failures = int(row.get("failures") or 0)
     if calls <= 0 or failures <= 0:
@@ -435,6 +465,7 @@ def failure_style(row: dict[str, Any]) -> str:
 
 
 def fmt(value: Any) -> str:
+    """Keep large terminal numbers readable without losing their relative scale."""
     number = int(value or 0)
     if number >= 1_000_000:
         return f"{number / 1_000_000:.1f}M"
@@ -444,6 +475,7 @@ def fmt(value: Any) -> str:
 
 
 def ms(value: Any) -> str:
+    """Render latency in the unit people can compare at a glance."""
     number = int(value or 0)
     if number >= 1000:
         return f"{number / 1000:.1f}s"
@@ -451,6 +483,7 @@ def ms(value: Any) -> str:
 
 
 def duration(value: Any) -> str:
+    """Use compact elapsed times so duration columns remain scannable."""
     seconds = int(value or 0) // 1000
     if seconds < 1:
         return ms(value)
@@ -464,6 +497,7 @@ def duration(value: Any) -> str:
 
 
 def usd(value: Any) -> str:
+    """Show small API estimates without rounding them down to zero."""
     amount = float(value or 0)
     if amount >= 1:
         return f"${amount:,.2f}"

@@ -1,3 +1,5 @@
+"""Protect dashboard behavior that users rely on while scanning usage."""
+
 from __future__ import annotations
 
 import asyncio
@@ -10,11 +12,13 @@ from test_ingest import base_events, rollout_path, write_jsonl
 
 
 def test_textual_app_mounts_and_renders_fixture(tmp_path) -> None:
+    """Exercise the live TUI path because it owns refresh and keybinding behavior."""
     codex_home = tmp_path / "codex"
     write_jsonl(rollout_path(codex_home), base_events(total_tokens=123))
     cache = tmp_path / "cache.sqlite"
 
     async def run_app() -> None:
+        """Drive Textual through its test harness to catch integration regressions."""
         app = TokenBurnApp(
             cache_path=cache,
             codex_home=codex_home,
@@ -39,6 +43,7 @@ def test_textual_app_mounts_and_renders_fixture(tmp_path) -> None:
 
 
 def test_shell_command_color_reflects_failure_rate() -> None:
+    """Make reliability visible when command counts alone look healthy."""
     assert failure_style({"calls": 10, "failures": 0}) == "green"
     assert failure_style({"calls": 20, "failures": 1}) == "yellow"
     assert failure_style({"calls": 10, "failures": 2}) == "#ff9f43"

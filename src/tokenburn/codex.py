@@ -1,3 +1,10 @@
+"""Convert Codex's local append-only records into dashboard-ready metrics.
+
+Codex already records enough local state to understand usage, cost drivers, and
+tool behavior. This module derives that view incrementally so TokenBurn can
+refresh quickly without retaining raw transcripts or command output.
+"""
+
 from __future__ import annotations
 
 import json
@@ -23,6 +30,8 @@ ROLLUP_ID = re.compile(
 
 @dataclass(frozen=True)
 class ThreadMeta:
+    """Preserve state-database context that session JSONL events may not repeat."""
+
     id: str
     path: Path
     created_at: float | None = None
@@ -39,6 +48,8 @@ class ThreadMeta:
 
 @dataclass(frozen=True)
 class IngestStats:
+    """Report refresh work so callers can distinguish new data from cached data."""
+
     files_seen: int = 0
     files_changed: int = 0
     lines_read: int = 0
@@ -50,7 +61,7 @@ def ingest(
     codex_home: Path | None = None,
     state_db: Path | None = None,
 ) -> IngestStats:
-    """Refresh the cache from Codex's append-only local session records."""
+    """Refresh derived metrics from the Codex data sources already on disk."""
     home = (codex_home or default_codex_home()).expanduser()
     db_path = (state_db or home / "state_5.sqlite").expanduser()
     thread_meta = load_thread_meta(db_path)
@@ -83,6 +94,7 @@ def ingest(
 
 
 def load_thread_meta(state_db: Path) -> dict[str, ThreadMeta]:
+    """Use Codex's state database to recover metadata missing from rollout files."""
     if not state_db.exists():
         return {}
 
@@ -126,6 +138,7 @@ def load_thread_meta(state_db: Path) -> dict[str, ThreadMeta]:
 
 
 def candidate_session_files(home: Path, metas: Any) -> set[Path]:
+    """Watch both indexed threads and loose rollouts so no session is silently missed."""
     paths = {meta.path for meta in metas if meta.path.exists()}
     sessions = home / "sessions"
     if sessions.exists():
@@ -138,6 +151,7 @@ def process_session_file(
     path: Path,
     meta: ThreadMeta | None = None,
 ) -> int:
+    """Read only changed rollout lines so dashboard refresh stays cheap."""
     stat = path.stat()
     row = conn.execute("SELECT * FROM file_state WHERE path = ?", (str(path),)).fetchone()
     if row and row["size"] == stat.st_size and row["mtime_ns"] == stat.st_mtime_ns:
@@ -257,6 +271,7 @@ def process_session_file(
 
 
 def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> None:
+    """Keep the best-known session metadata as state and rollout records converge."""
     conn.execute(
         """
         INSERT INTO sessions(
@@ -301,6 +316,7 @@ def upsert_session_from_payload(
     payload: dict[str, Any],
     fallback_updated_at: float,
 ) -> None:
+    """Create a session from rollout metadata when the state database is unavailable."""
     session_id = str(payload.get("id") or guess_session_id(path))
     upsert_session(
         conn,
@@ -318,6 +334,7 @@ def upsert_session_from_payload(
 
 
 def update_session_context(conn: sqlite3.Connection, session_id: str, payload: dict[str, Any]) -> None:
+    """Capture turn context because it carries model and project identity."""
     conn.execute(
         """
         UPDATE sessions
@@ -342,6 +359,7 @@ def upsert_turn(
     time_to_first_token_ms: int | None = None,
     status: str | None = None,
 ) -> None:
+    """Track turn timing so cost can be compared with responsiveness."""
     if not turn_id:
         return
     conn.execute(
@@ -380,6 +398,7 @@ def record_token_count(
     ts: float | None,
     info: dict[str, Any] | None,
 ) -> None:
+    """Store token deltas so repeated Codex snapshots do not overcount usage."""
     if not info:
         return
     totals = info.get("total_token_usage") or info.get("last_token_usage") or {}
@@ -423,6 +442,7 @@ def record_token_count(
 
 
 def previous_token_totals(conn: sqlite3.Connection, session_id: str, turn_id: str | None) -> dict[str, int]:
+    """Anchor each token snapshot to the prior one for stable incremental totals."""
     if turn_id is None:
         row = conn.execute(
             """
@@ -459,6 +479,7 @@ def record_tool_call(
     kind: str,
     raw_input: Any,
 ) -> None:
+    """Count tool pressure because tool use explains both latency and context growth."""
     conn.execute(
         """
         INSERT INTO tool_calls(session_id, call_id, source_path, turn_id, ts, name, kind, status, input_chars)
@@ -482,6 +503,7 @@ def update_tool_output(
     kind: str,
     output: Any,
 ) -> None:
+    """Keep output size estimates without retaining potentially sensitive output."""
     output_chars = text_len(output)
     conn.execute(
         """
@@ -504,6 +526,7 @@ def record_shell_start(
     call_id: str,
     raw_input: Any,
 ) -> None:
+    """Associate exec_command tool calls with shell-command breakdowns."""
     command = command_from_arguments(raw_input)
     conn.execute(
         """
@@ -527,6 +550,7 @@ def record_shell_end(
     payload: dict[str, Any],
     ts: float | None,
 ) -> None:
+    """Capture command outcomes so failures and runtime hotspots are visible."""
     call_id = str(payload.get("call_id") or "")
     command = command_from_end_event(payload) or None
     output = shell_output(payload)
@@ -571,6 +595,7 @@ def record_shell_end(
 
 
 def update_last_message_chars(conn: sqlite3.Connection, session_id: str, message: Any) -> None:
+    """Retain response size pressure without storing assistant message text."""
     conn.execute(
         "UPDATE sessions SET last_agent_message_chars = MAX(last_agent_message_chars, ?) WHERE id = ?",
         (text_len(message), session_id),
@@ -578,6 +603,7 @@ def update_last_message_chars(conn: sqlite3.Connection, session_id: str, message
 
 
 def refresh_task_type(conn: sqlite3.Connection, session_id: str) -> None:
+    """Reclassify sessions when later tool use clarifies the work type."""
     session = conn.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
     if not session:
         return
@@ -592,6 +618,7 @@ def refresh_task_type(conn: sqlite3.Connection, session_id: str) -> None:
 
 
 def guess_session_id(path: Path) -> str:
+    """Fall back to rollout filenames when Codex metadata is incomplete."""
     match = ROLLUP_ID.search(path.name)
     if match:
         return match.group(1)
@@ -599,6 +626,7 @@ def guess_session_id(path: Path) -> str:
 
 
 def to_epoch(value: Any) -> float | None:
+    """Normalize Codex timestamps so period filters compare like with like."""
     if value is None:
         return None
     if isinstance(value, int | float):
@@ -618,6 +646,7 @@ def to_epoch(value: Any) -> float | None:
 
 
 def to_epoch_from_file(path: Path) -> float | None:
+    """Use rollout filenames as a last-resort session time source."""
     match = re.match(r"rollout-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-", path.name)
     if not match:
         return None
@@ -626,10 +655,12 @@ def to_epoch_from_file(path: Path) -> float | None:
 
 
 def text_len(value: Any) -> int:
+    """Measure output pressure without retaining the underlying content."""
     return len(text_value(value))
 
 
 def text_value(value: Any) -> str:
+    """Normalize arbitrary Codex payload values for privacy-preserving metrics."""
     if value is None:
         return ""
     if isinstance(value, str):
@@ -638,6 +669,7 @@ def text_value(value: Any) -> str:
 
 
 def shell_output(payload: dict[str, Any]) -> str:
+    """Read transient command output only to derive a failure category."""
     return "\n".join(
         text
         for text in (
@@ -650,6 +682,7 @@ def shell_output(payload: dict[str, Any]) -> str:
 
 
 def shell_failure_reason(command: str | None, status: Any, exit_code: Any, output: str) -> str | None:
+    """Turn raw shell outcomes into categories a user can act on."""
     try:
         code = int(exit_code)
     except (TypeError, ValueError):
@@ -699,11 +732,12 @@ def shell_failure_reason(command: str | None, status: Any, exit_code: Any, outpu
 
 
 def estimate_tokens(chars: int) -> int:
-    # Four characters per token is crude, but useful for ranking tool-output pressure.
+    """Rank tool-output pressure even when exact tokenizer accounting is unavailable."""
     return (max(chars, 0) + 3) // 4
 
 
 def command_from_arguments(raw_input: Any) -> str | None:
+    """Recover the user's shell intent from the exec_command call payload."""
     if isinstance(raw_input, str):
         try:
             parsed = json.loads(raw_input)
@@ -720,6 +754,7 @@ def command_from_arguments(raw_input: Any) -> str | None:
 
 
 def command_from_end_event(payload: dict[str, Any]) -> str | None:
+    """Prefer Codex's parsed command when explaining completed shell commands."""
     parsed_cmd = payload.get("parsed_cmd") or []
     if parsed_cmd and isinstance(parsed_cmd[0], dict) and parsed_cmd[0].get("cmd"):
         return str(parsed_cmd[0]["cmd"])
@@ -730,6 +765,7 @@ def command_from_end_event(payload: dict[str, Any]) -> str | None:
 
 
 def command_head(command: str | None) -> str | None:
+    """Group commands by executable so the dashboard reveals repeated patterns."""
     if not command:
         return None
     try:
@@ -744,11 +780,13 @@ def command_head(command: str | None) -> str | None:
 
 
 def is_env_assignment(part: str) -> bool:
+    """Ignore environment prefixes so command groups reflect the executable."""
     name, separator, value = part.partition("=")
     return bool(separator and name and value and name.replace("_", "").isalnum() and not name[0].isdigit())
 
 
 def duration_to_ms(duration: Any) -> int | None:
+    """Normalize Codex duration payloads for shared report math."""
     if not isinstance(duration, dict):
         return None
     return int(duration.get("secs") or 0) * 1000 + int((duration.get("nanos") or 0) / 1_000_000)

@@ -1,3 +1,5 @@
+"""Protect Codex ingestion because every dashboard number depends on it."""
+
 from __future__ import annotations
 
 import json
@@ -15,6 +17,7 @@ SESSION_ID = "019e41b9-9325-77d2-a3d4-df0800f7700e"
 
 
 def test_ingests_jsonl_incrementally(tmp_path: Path) -> None:
+    """Avoid recomputing historical logs while still accepting appended usage."""
     codex_home = tmp_path / "codex"
     rollout = rollout_path(codex_home)
     write_jsonl(rollout, base_events(total_tokens=120))
@@ -49,6 +52,7 @@ def test_ingests_jsonl_incrementally(tmp_path: Path) -> None:
 
 
 def test_state_db_metadata_supplies_session_totals_and_task_type(tmp_path: Path) -> None:
+    """Use Codex state metadata when rollout fragments lack dashboard context."""
     codex_home = tmp_path / "codex"
     rollout = rollout_path(codex_home)
     write_jsonl(rollout, base_events(total_tokens=120))
@@ -64,6 +68,7 @@ def test_state_db_metadata_supplies_session_totals_and_task_type(tmp_path: Path)
 
 
 def test_cli_json_report(tmp_path: Path) -> None:
+    """Keep machine-readable reports aligned with the same cache as the TUI."""
     codex_home = tmp_path / "codex"
     write_jsonl(rollout_path(codex_home), base_events(total_tokens=88))
     cache = tmp_path / "cache.sqlite"
@@ -95,6 +100,7 @@ def test_cli_json_report(tmp_path: Path) -> None:
 
 
 def test_summary_counts_all_tools_even_when_display_is_limited(tmp_path: Path) -> None:
+    """Prevent compact dashboard panels from shrinking headline totals."""
     codex_home = tmp_path / "codex"
     rows = base_events(total_tokens=120)
     for index in range(13):
@@ -122,6 +128,7 @@ def test_summary_counts_all_tools_even_when_display_is_limited(tmp_path: Path) -
 
 
 def test_reports_mcp_server_activity(tmp_path: Path) -> None:
+    """Keep external integrations visible separately from core Codex tools."""
     codex_home = tmp_path / "codex"
     rows = base_events(total_tokens=0)
     rows.insert(
@@ -147,6 +154,7 @@ def test_reports_mcp_server_activity(tmp_path: Path) -> None:
 
 
 def test_reports_shell_failure_reasons(tmp_path: Path) -> None:
+    """Turn failed commands into actionable reliability categories."""
     codex_home = tmp_path / "codex"
     rows = base_events(total_tokens=120)
     rows.insert(
@@ -193,10 +201,12 @@ def test_reports_shell_failure_reasons(tmp_path: Path) -> None:
 
 
 def test_command_head_skips_environment_assignments() -> None:
+    """Group shell work by the program users can actually optimize."""
     assert command_head("PYTHONPATH=src python3 -m tokenburn") == "python3"
 
 
 def test_classifies_shell_failure_reasons() -> None:
+    """Keep failure labels stable enough for trend comparisons."""
     assert shell_failure_reason("rg missing", "failed", 1, "") == "no matches"
     assert shell_failure_reason("cd /repo && nix build .#default", "failed", 1, "error: failed") == "nix command failed"
     assert shell_failure_reason("git diff --bad", "failed", 129, "") == "git usage error"
@@ -204,10 +214,12 @@ def test_classifies_shell_failure_reasons() -> None:
 
 
 def rollout_path(codex_home: Path) -> Path:
+    """Use Codex's dated layout so fixtures exercise real path assumptions."""
     return codex_home / "sessions" / "2026" / "05" / "19" / f"rollout-2026-05-19T19-37-00-{SESSION_ID}.jsonl"
 
 
 def base_events(total_tokens: int, model: str = "gpt-test") -> list[dict[str, object]]:
+    """Provide a small realistic rollout that carries every metric family."""
     return [
         event(
             "session_meta",
@@ -270,6 +282,7 @@ def base_events(total_tokens: int, model: str = "gpt-test") -> list[dict[str, ob
 
 
 def token_info(total_tokens: int) -> dict[str, object]:
+    """Keep token fixtures shaped like Codex usage events."""
     return {
         "total_token_usage": {
             "input_tokens": total_tokens - 20,
@@ -286,21 +299,25 @@ def event(
     payload: dict[str, object],
     timestamp: str = "2026-05-19T19:37:01.000Z",
 ) -> dict[str, object]:
+    """Stamp fixture events with the envelope TokenBurn ingests."""
     return {"timestamp": timestamp, "type": top_type, "payload": payload}
 
 
 def write_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    """Write rollouts in Codex's append-only session format."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
 
 
 def append_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
+    """Model the new lines TokenBurn should pick up on later refreshes."""
     with path.open("a") as handle:
         for row in rows:
             handle.write(json.dumps(row) + "\n")
 
 
 def create_state_db(path: Path, rollout: Path) -> None:
+    """Create the small slice of Codex state needed to test metadata enrichment."""
     conn = sqlite3.connect(path)
     conn.execute(
         """

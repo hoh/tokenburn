@@ -1,3 +1,10 @@
+"""Estimate API-equivalent spend from token splits recorded by Codex.
+
+Codex logs are not invoices. This module keeps pricing conservative by only
+charging models with public OpenAI rates and by surfacing unpriced usage instead
+of pretending local or unknown models have a known cost.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +16,8 @@ PRICING_SOURCE = "https://developers.openai.com/api/docs/pricing"
 
 @dataclass(frozen=True)
 class ModelPrice:
+    """Keep public per-token rates explicit so estimates are easy to audit."""
+
     input_usd_per_million: float
     cached_input_usd_per_million: float | None
     output_usd_per_million: float
@@ -31,6 +40,7 @@ PRICES: dict[str, ModelPrice] = {
 
 
 def estimate_sessions_cost(sessions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize priced and unpriced usage so the dashboard shows coverage risk."""
     total = input_cost = cached_cost = output_cost = 0.0
     priced_sessions = unpriced_sessions = 0
     unpriced_models: set[str] = set()
@@ -62,6 +72,7 @@ def estimate_sessions_cost(sessions: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def estimate_session_cost(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Price one session only when its model and token split are trustworthy."""
     model = model_key(str(row.get("model") or ""))
     if model is None or not has_priced_token_split(row):
         return None
@@ -91,6 +102,7 @@ def estimate_session_cost(row: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def model_key(model: str) -> str | None:
+    """Treat dated OpenAI snapshots as the same product without matching local models."""
     value = model.strip().lower()
     if value in PRICES:
         return value
@@ -102,12 +114,15 @@ def model_key(model: str) -> str | None:
 
 
 def has_priced_token_split(row: dict[str, Any]) -> bool:
+    """Require directional tokens because input and output have different prices."""
     return int(row.get("input_tokens") or 0) + int(row.get("output_tokens") or 0) > 0
 
 
 def has_token_usage(row: dict[str, Any]) -> bool:
+    """Count unpriced usage when tokens exist but a reliable price does not."""
     return int(row.get("total_tokens") or 0) + int(row.get("input_tokens") or 0) + int(row.get("output_tokens") or 0) > 0
 
 
 def cost(tokens: int, usd_per_million: float) -> float:
+    """Keep unit conversion in one place so pricing rows stay comparable."""
     return (tokens / 1_000_000) * usd_per_million

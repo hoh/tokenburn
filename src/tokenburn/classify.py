@@ -1,3 +1,10 @@
+"""Assign coarse task labels where Codex does not provide them.
+
+The dashboard is most useful when usage can be grouped by work intent, but the
+local Codex logs only expose titles and tool activity. These heuristics keep that
+classification visible and auditable instead of hiding it behind a model call.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -32,4 +39,3 @@ def classify_task(title: str | None, tool_counts: Mapping[str, int] | None = Non
     if text.strip():
         return "conversation"
     return "unknown"
-

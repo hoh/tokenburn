@@ -1,3 +1,5 @@
+"""Shape cached telemetry into stable report dictionaries for every output mode."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -14,6 +16,7 @@ PERIODS = ("today", "7d", "30d", "month", "all")
 
 
 def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
+    """Build one period-scoped report so every surface uses the same numbers."""
     if period not in PERIODS:
         raise ValueError(f"unknown period: {period}")
 
@@ -50,6 +53,7 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
 
 
 def period_start(period: str) -> float:
+    """Keep period filters consistent across dashboard panels and JSON output."""
     now = datetime.now().astimezone()
     if period == "all":
         return 0.0
@@ -65,6 +69,7 @@ def period_start(period: str) -> float:
 
 
 def session_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Join session totals once so groupings share the same token math."""
     query = """
         WITH event_totals AS (
             SELECT
@@ -115,6 +120,7 @@ def session_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]
 
 
 def tool_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Surface tool pressure so users can see which integrations expand context."""
     query = """
         SELECT
             t.name,
@@ -131,6 +137,7 @@ def tool_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
 
 
 def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Summarize command families so reliability and output pressure are visible."""
     query = """
         SELECT
             COALESCE(command_head, '<unknown>') AS command,
@@ -149,6 +156,7 @@ def shell_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
 
 
 def shell_failure_reason_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Show why shell work failed before users inspect individual commands."""
     query = """
         SELECT
             COALESCE(failure_reason, '<unknown>') AS reason,
@@ -169,6 +177,7 @@ def shell_failure_reason_rows(conn: sqlite3.Connection, cutoff: float) -> list[d
 
 
 def shell_failure_command_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Connect failure categories back to the command families causing them."""
     query = """
         SELECT
             COALESCE(command_head, '<unknown>') AS command,
@@ -190,6 +199,7 @@ def shell_failure_command_rows(conn: sqlite3.Connection, cutoff: float) -> list[
 
 
 def shell_failure_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Keep recent failed commands inspectable without storing raw command output."""
     query = """
         SELECT
             c.ts,
@@ -215,6 +225,7 @@ def shell_failure_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str
 
 
 def turn_rows(conn: sqlite3.Connection, cutoff: float) -> list[dict[str, Any]]:
+    """Expose turn latency so performance can be compared with token spend."""
     query = """
         SELECT duration_ms, time_to_first_token_ms, status
         FROM turns
@@ -229,6 +240,7 @@ def totals(
     shells: list[dict[str, Any]],
     turns: list[dict[str, Any]],
 ) -> dict[str, int]:
+    """Provide the headline numbers used by every report surface."""
     return {
         "sessions": len(sessions),
         "turns": len(turns),
@@ -245,6 +257,7 @@ def totals(
 
 
 def mcp_rows(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Separate MCP/plugin servers because they represent external integrations."""
     rows = []
     for row in tools:
         name = str(row["name"])
@@ -259,6 +272,7 @@ def mcp_rows(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def cache_hit_percent(sessions: list[dict[str, Any]]) -> int:
+    """Show whether reuse is reducing billable input pressure."""
     input_tokens = sum_int(sessions, "input_tokens")
     if input_tokens == 0:
         return 0
@@ -272,6 +286,7 @@ def grouped_sessions(
     limit: int = 10,
     sort_key: Any | None = None,
 ) -> list[dict[str, Any]]:
+    """Share grouping math so panels cannot disagree on tokens, cost, or duration."""
     groups: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
             "tokens": 0,
@@ -299,6 +314,7 @@ def grouped_sessions(
 
 
 def daily_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep day rows chronological because daily activity is read as a timeline."""
     rows = grouped_sessions(
         sessions,
         lambda row: day_key(row["updated_at"] or row["started_at"]),
@@ -311,28 +327,33 @@ def daily_sessions(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def cost_sort_key(row: dict[str, Any]) -> tuple[float, int, str]:
+    """Prioritize the groups most responsible for estimated spend."""
     return (-row["estimated_total_usd"], -row["tokens"], row["name"])
 
 
 def day_key(timestamp: float | None) -> str:
+    """Sort days by full date while allowing compact display labels later."""
     if not timestamp:
         return "9999-99-99"
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d")
 
 
 def compact_day_label(value: str) -> str:
+    """Keep daily labels dense enough for terminal panels."""
     if value == "9999-99-99":
         return "<unknown>"
     return value[5:]
 
 
 def time_label(timestamp: float | None) -> str:
+    """Make failed-command timestamps readable in narrow terminal tables."""
     if not timestamp:
         return "<unknown>"
     return datetime.fromtimestamp(timestamp).strftime("%m-%d %H:%M")
 
 
 def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> dict[str, int]:
+    """Summarize responsiveness and shell reliability alongside usage."""
     durations = [int(row["duration_ms"]) for row in turns if row.get("duration_ms") is not None]
     ttft = [int(row["time_to_first_token_ms"]) for row in turns if row.get("time_to_first_token_ms") is not None]
     return {
@@ -345,8 +366,10 @@ def performance(turns: list[dict[str, Any]], shells: list[dict[str, Any]]) -> di
 
 
 def average(values: list[int]) -> int:
+    """Use zero instead of exceptions for empty periods."""
     return int(sum(values) / len(values)) if values else 0
 
 
 def sum_int(rows: list[dict[str, Any]], key: str) -> int:
+    """Centralize tolerant integer aggregation for sparse SQLite rows."""
     return sum(int(row.get(key) or 0) for row in rows)

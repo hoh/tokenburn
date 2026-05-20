@@ -1,3 +1,10 @@
+"""Own the local SQLite cache schema for derived Codex telemetry.
+
+TokenBurn should never need raw command output or full transcripts to render its
+dashboard. The cache keeps only derived metrics that make refreshes incremental
+and cheap.
+"""
+
 from __future__ import annotations
 
 import sqlite3
@@ -114,7 +121,7 @@ CACHE_VERSION = 4
 
 
 def open_cache(path: Path) -> sqlite3.Connection:
-    """Open the local cache and create tables before any reader can query it."""
+    """Give readers a consistent metrics store regardless of first run or upgrade."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
@@ -127,7 +134,7 @@ def open_cache(path: Path) -> sqlite3.Connection:
 
 
 def drop_cache(conn: sqlite3.Connection) -> None:
-    """Rebuild derived data when parser semantics change between releases."""
+    """Prefer rebuilding derived metrics over migrating stale interpretations."""
     conn.executescript(
         """
         DROP TABLE IF EXISTS file_state;
@@ -141,7 +148,7 @@ def drop_cache(conn: sqlite3.Connection) -> None:
 
 
 def reset_file(conn: sqlite3.Connection, path: Path) -> None:
-    """Drop rows derived from one rollout when Codex rewrites or truncates it."""
+    """Keep one rewritten rollout from leaving duplicate or contradictory metrics."""
     source_path = str(path)
     conn.execute("DELETE FROM token_events WHERE source_path = ?", (source_path,))
     conn.execute("DELETE FROM tool_calls WHERE source_path = ?", (source_path,))

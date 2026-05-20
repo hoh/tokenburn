@@ -1,3 +1,5 @@
+"""Command-line entry points for batch reports and the live dashboard."""
+
 from __future__ import annotations
 
 import argparse
@@ -12,6 +14,7 @@ from .reports import PERIODS, snapshot
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Offer the same data through JSON, one-shot rendering, and live TUI modes."""
     args = parser().parse_args(argv)
     codex_home = args.codex_home.expanduser()
     cache_path = args.cache.expanduser()
@@ -55,11 +58,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def read_snapshot(cache_path: Path, codex_home: Path, state_db: Path | None, period: str) -> dict:
+    """Refresh before reading so every output mode reflects the latest local Codex logs."""
     ingest(cache_path, codex_home=codex_home, state_db=state_db)
     return snapshot(cache_path, period)
 
 
 def parser() -> argparse.ArgumentParser:
+    """Expose only the knobs needed to inspect a local Codex usage cache."""
     result = argparse.ArgumentParser(
         prog="tokenburn",
         description="Track local OpenAI Codex token usage and tool activity.",

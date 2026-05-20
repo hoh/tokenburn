@@ -1,3 +1,5 @@
+"""Protect pricing estimates because they are useful only when their limits are clear."""
+
 from __future__ import annotations
 
 import time
@@ -14,6 +16,7 @@ from test_ingest import base_events, rollout_path, write_jsonl
 
 
 def test_estimates_openai_model_price_from_token_split() -> None:
+    """Price known OpenAI sessions when Codex records directional token counts."""
     estimate = estimate_session_cost(
         {
             "model": "gpt-5.5",
@@ -28,15 +31,18 @@ def test_estimates_openai_model_price_from_token_split() -> None:
 
 
 def test_does_not_guess_unknown_model_price() -> None:
+    """Avoid pretending local or unknown models have public OpenAI prices."""
     assert estimate_session_cost({"model": "local/qwen", "input_tokens": 100, "output_tokens": 20}) is None
 
 
 def test_accepts_public_model_snapshot_names() -> None:
+    """Treat dated OpenAI snapshots as the same priced product."""
     assert model_key("gpt-5.5-2026-04-23") == "gpt-5.5"
     assert model_key("gpt-5.3-codex-spark") is None
 
 
 def test_snapshot_reports_priced_and_unpriced_sessions(tmp_path: Path) -> None:
+    """Expose pricing coverage so estimates are not mistaken for invoices."""
     codex_home = tmp_path / "codex"
     write_jsonl(rollout_path(codex_home), base_events(total_tokens=120, model="gpt-5.5"))
     cache = tmp_path / "cache.sqlite"
@@ -54,6 +60,7 @@ def test_snapshot_reports_priced_and_unpriced_sessions(tmp_path: Path) -> None:
 
 
 def test_snapshot_pricing_follows_selected_period(tmp_path: Path) -> None:
+    """Keep the bottom-line estimate tied to the selected dashboard period."""
     cache = tmp_path / "cache.sqlite"
     now = time.time()
 
@@ -77,6 +84,7 @@ def test_snapshot_pricing_follows_selected_period(tmp_path: Path) -> None:
 
 
 def test_daily_activity_is_chronological(tmp_path: Path) -> None:
+    """Preserve daily activity as a timeline rather than a leaderboard."""
     cache = tmp_path / "cache.sqlite"
 
     conn = open_cache(cache)
@@ -113,6 +121,7 @@ def test_daily_activity_is_chronological(tmp_path: Path) -> None:
 
 
 def epoch(date: str) -> float:
+    """Keep time-based fixtures readable while storing real epoch values."""
     return datetime.fromisoformat(date).replace(tzinfo=timezone.utc).timestamp()
 
 
@@ -125,6 +134,7 @@ def insert_priced_session(
     cached_input_tokens: int,
     output_tokens: int,
 ) -> None:
+    """Insert priced rows without depending on Codex rollout fixtures."""
     total_tokens = input_tokens + output_tokens
     source_path = f"/tmp/{session_id}.jsonl"
     conn.execute(
