@@ -41,7 +41,7 @@ def snapshot(cache_path: Path, period: str = "7d") -> dict[str, Any]:
         "projects": grouped_sessions(sessions, lambda row: row["project"] or "<unknown>"),
         "task_types": grouped_sessions(sessions, lambda row: row["task_type"] or "unknown"),
         "models": grouped_sessions(sessions, lambda row: row["model"] or row["model_provider"] or "<unknown>"),
-        "tools": all_tools[:12],
+        "tools": core_tool_rows(all_tools),
         "mcp_servers": mcp_rows(all_tools),
         "shell_commands": all_shells[:12],
         "shell_failure_reasons": failure_reasons,
@@ -269,6 +269,16 @@ def mcp_rows(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         rows.append({**row, "name": server})
     return sorted(rows, key=lambda item: (-int(item["calls"] or 0), item["name"]))[:8]
+
+
+def core_tool_rows(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the core tool panel focused on built-in Codex activity."""
+    return [row for row in tools if not is_external_tool(str(row["name"]))][:12]
+
+
+def is_external_tool(name: str) -> bool:
+    """Recognize integrations that deserve their own dashboard grouping."""
+    return name.startswith("mcp__") or name.startswith("plugin_")
 
 
 def cache_hit_percent(sessions: list[dict[str, Any]]) -> int:

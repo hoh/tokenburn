@@ -117,14 +117,15 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(name);
 CREATE INDEX IF NOT EXISTS idx_shell_commands_head ON shell_commands(command_head);
 """
 
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 
 
 def open_cache(path: Path) -> sqlite3.Connection:
     """Give readers a consistent metrics store regardless of first run or upgrade."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version != CACHE_VERSION:
         drop_cache(conn)

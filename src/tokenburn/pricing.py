@@ -28,6 +28,9 @@ class ModelPrice:
 PRICES: dict[str, ModelPrice] = {
     "codex-mini-latest": ModelPrice(1.50, 0.375, 6.00),
     "gpt-5-codex": ModelPrice(1.25, 0.125, 10.00),
+    "gpt-5.1-codex": ModelPrice(1.25, 0.125, 10.00),
+    "gpt-5.1-codex-max": ModelPrice(1.25, 0.125, 10.00),
+    "gpt-5.1-codex-mini": ModelPrice(0.25, 0.025, 2.00),
     "gpt-5.2-codex": ModelPrice(1.75, 0.175, 14.00),
     "gpt-5.3-codex": ModelPrice(1.75, 0.175, 14.00),
     "gpt-5.4": ModelPrice(2.50, 0.25, 15.00),

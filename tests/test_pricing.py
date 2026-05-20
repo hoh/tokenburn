@@ -41,6 +41,15 @@ def test_accepts_public_model_snapshot_names() -> None:
     assert model_key("gpt-5.3-codex-spark") is None
 
 
+def test_estimates_gpt_5_1_codex_family_prices() -> None:
+    """Keep public Codex-family pricing coverage aligned with real local sessions."""
+    base = {"input_tokens": 100, "cached_input_tokens": 10, "output_tokens": 20}
+
+    assert estimate_session_cost({"model": "gpt-5.1-codex", **base})["total_usd"] == pytest.approx(0.00031375)
+    assert estimate_session_cost({"model": "gpt-5.1-codex-max", **base})["total_usd"] == pytest.approx(0.00031375)
+    assert estimate_session_cost({"model": "gpt-5.1-codex-mini", **base})["total_usd"] == pytest.approx(0.00006275)
+
+
 def test_snapshot_reports_priced_and_unpriced_sessions(tmp_path: Path) -> None:
     """Expose pricing coverage so estimates are not mistaken for invoices."""
     codex_home = tmp_path / "codex"

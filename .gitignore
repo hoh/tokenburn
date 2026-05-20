@@ -6,8 +6,8 @@ __pycache__/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+Screenshot_*.png
 dist/
 build/
 result
 result-*
-

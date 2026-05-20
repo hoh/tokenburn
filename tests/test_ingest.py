@@ -51,6 +51,26 @@ def test_ingests_jsonl_incrementally(tmp_path: Path) -> None:
     assert snapshot(cache, "all")["totals"]["total_tokens"] == 150
 
 
+def test_reingests_same_size_rewritten_jsonl(tmp_path: Path) -> None:
+    """Avoid stale metrics when Codex rewrites a rollout without changing its size."""
+    codex_home = tmp_path / "codex"
+    rollout = rollout_path(codex_home)
+    write_jsonl(rollout, base_events(total_tokens=120))
+    cache = tmp_path / "cache.sqlite"
+
+    ingest(cache, codex_home=codex_home)
+    first_stat = rollout.stat()
+    write_jsonl(rollout, base_events(total_tokens=121))
+    assert rollout.stat().st_size == first_stat.st_size
+    os.utime(rollout, ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns + 1_000_000_000))
+
+    stats = ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert stats.files_changed == 1
+    assert data["totals"]["total_tokens"] == 121
+
+
 def test_state_db_metadata_supplies_session_totals_and_task_type(tmp_path: Path) -> None:
     """Use Codex state metadata when rollout fragments lack dashboard context."""
     codex_home = tmp_path / "codex"
@@ -151,6 +171,7 @@ def test_reports_mcp_server_activity(tmp_path: Path) -> None:
 
     assert data["mcp_servers"][0]["name"] == "github"
     assert data["mcp_servers"][0]["calls"] == 1
+    assert all(not row["name"].startswith("mcp__") for row in data["tools"])
 
 
 def test_reports_shell_failure_reasons(tmp_path: Path) -> None:
@@ -197,6 +218,7 @@ def test_reports_shell_failure_reasons(tmp_path: Path) -> None:
 
     assert data["shell_failure_reasons"][0]["reason"] == "tests failed"
     assert data["shell_failure_commands"][0]["command"] == "pytest"
+    assert data["shell_failures"][0]["command_text"] == "pytest -q"
     assert data["shell_failures"][0]["reason"] == "tests failed"
 
 
@@ -208,8 +230,10 @@ def test_command_head_skips_environment_assignments() -> None:
 def test_classifies_shell_failure_reasons() -> None:
     """Keep failure labels stable enough for trend comparisons."""
     assert shell_failure_reason("rg missing", "failed", 1, "") == "no matches"
+    assert shell_failure_reason("nix build", "failed", 1, "Operation not permitted") == "permission denied"
     assert shell_failure_reason("cd /repo && nix build .#default", "failed", 1, "error: failed") == "nix command failed"
     assert shell_failure_reason("git diff --bad", "failed", 129, "") == "git usage error"
+    assert shell_failure_reason("git commit", "failed", 128, "Author identity unknown") == "git identity missing"
     assert shell_failure_reason("missing-tool", "failed", 127, "command not found") == "missing command"
 
 

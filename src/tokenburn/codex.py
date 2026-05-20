@@ -162,7 +162,7 @@ def process_session_file(
     session_id = (meta.id if meta else None) or (row["session_id"] if row else None) or guess_session_id(path)
     turn_id = row["turn_id"] if row else None
 
-    if row and stat.st_size < offset:
+    if row and stat.st_size <= offset:
         reset_file(conn, path)
         offset = 0
         line_no = 0
@@ -565,8 +565,8 @@ def record_shell_end(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id, call_id) DO UPDATE SET
             cwd = COALESCE(excluded.cwd, shell_commands.cwd),
-            command = COALESCE(excluded.command, shell_commands.command),
-            command_head = COALESCE(excluded.command_head, shell_commands.command_head),
+            command = COALESCE(shell_commands.command, excluded.command),
+            command_head = COALESCE(shell_commands.command_head, excluded.command_head),
             status = COALESCE(excluded.status, shell_commands.status),
             exit_code = COALESCE(excluded.exit_code, shell_commands.exit_code),
             failure_reason = COALESCE(excluded.failure_reason, shell_commands.failure_reason),
@@ -700,7 +700,7 @@ def shell_failure_reason(command: str | None, status: Any, exit_code: Any, outpu
         return "interrupted or timed out"
     if code == 127 or "command not found" in text:
         return "missing command"
-    if "permission denied" in text:
+    if "permission denied" in text or "operation not permitted" in text:
         return "permission denied"
     if "no such file or directory" in text:
         return "missing path"
@@ -716,6 +716,8 @@ def shell_failure_reason(command: str | None, status: Any, exit_code: Any, outpu
         return "cleanup command had no target"
     if head == "git" and code == 129:
         return "git usage error"
+    if head == "git" and "author identity unknown" in text:
+        return "git identity missing"
     if head == "git" and code == 128:
         return "git repository error"
     if head == "git" and code == 1:

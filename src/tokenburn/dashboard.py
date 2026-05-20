@@ -283,6 +283,9 @@ def list_panel(
     bar: str,
 ) -> Panel:
     """Use a shared shape for session groupings so comparisons stay consistent."""
+    if not rows:
+        return empty_panel(title, "No Codex data for this period", border)
+
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column("in", justify="right", style="blue")
@@ -301,8 +304,6 @@ def list_panel(
             duration(row.get("duration_ms") or 0),
             fmt(row.get(count_name) or 0),
         )
-    if not rows:
-        table.add_row(Text("No Codex data for this period", style="dim"), "", "", "", "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
@@ -316,6 +317,9 @@ def activity_panel(
     failure_colored: bool = False,
 ) -> Panel:
     """Rank operational activity by call volume while preserving output pressure."""
+    if not rows:
+        return empty_panel(title, "No activity for this period", border)
+
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
     table.add_column(value_key, justify="right")
@@ -335,13 +339,14 @@ def activity_panel(
             fmt(value),
             fmt(row.get("output_tokens_est") or 0),
         )
-    if not rows:
-        table.add_row(Text("No activity for this period", style="dim"), "", "")
     return Panel(table, title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
 def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
     """Start failure analysis with causes instead of noisy individual commands."""
+    if not rows:
+        return empty_panel("Failure Reasons", "No failed shell commands for this period", "bright_red")
+
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("reason", ratio=3, overflow="ellipsis")
     table.add_column("fail", justify="right", style="bright_red")
@@ -354,13 +359,14 @@ def failure_reasons_panel(rows: list[dict[str, Any]]) -> Panel:
             fmt(row["commands"]),
             duration(row["duration_ms"]),
         )
-    if not rows:
-        table.add_row(Text("No failed shell commands for this period", style="dim"), "", "", "")
     return Panel(table, title="Failure Reasons", title_align="left", border_style="bright_red", box=box.ROUNDED)
 
 
 def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
     """Show which command families turn failure causes into repeated waste."""
+    if not rows:
+        return empty_panel("Failed Commands", "No failed shell commands for this period", "bright_red")
+
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("command", ratio=2, overflow="ellipsis")
     table.add_column("reason", ratio=3, overflow="ellipsis")
@@ -374,13 +380,14 @@ def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
             fmt(row["failures"]),
             str(row["exit_codes"] or ""),
         )
-    if not rows:
-        table.add_row(Text("No failed shell commands for this period", style="dim"), "", "", "")
     return Panel(table, title="Failed Commands", title_align="left", border_style="bright_red", box=box.ROUNDED)
 
 
 def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
     """Keep concrete recent examples available for debugging reliability patterns."""
+    if not rows:
+        return empty_panel("Recent Failed Shell Commands", "No failed shell commands for this period", "bright_red")
+
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("time", width=11)
     table.add_column("command", ratio=3, overflow="fold")
@@ -397,9 +404,12 @@ def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
             duration(row["duration_ms"]),
             str(row["project"]),
         )
-    if not rows:
-        table.add_row(Text("No failed shell commands for this period", style="dim"), "", "", "", "", "")
     return Panel(table, title="Recent Failed Shell Commands", title_align="left", border_style="bright_red", box=box.ROUNDED)
+
+
+def empty_panel(title: str, message: str, border: str) -> Panel:
+    """Keep empty states readable instead of forcing them through dense tables."""
+    return Panel(Text(message, style="dim"), title=title, title_align="left", border_style=border, box=box.ROUNDED)
 
 
 def max_failures(rows: list[dict[str, Any]]) -> int:
