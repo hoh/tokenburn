@@ -13,6 +13,7 @@ import re
 import shlex
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -105,16 +106,11 @@ def load_thread_meta(state_db: Path) -> dict[str, ThreadMeta]:
         WHERE rollout_path IS NOT NULL AND rollout_path != ''
     """
     try:
-        conn = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(query).fetchall()
+        with closing(sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(query).fetchall()
     except sqlite3.Error:
         return {}
-    finally:
-        try:
-            conn.close()
-        except UnboundLocalError:
-            pass
 
     meta = {}
     for row in rows:
