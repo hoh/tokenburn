@@ -165,12 +165,12 @@ def process_session_file(
         turn_id = None
 
     if session_id and not meta:
-        upsert_session(
+        session_id = upsert_session(
             conn,
             ThreadMeta(id=session_id, path=path, created_at=to_epoch_from_file(path), updated_at=stat.st_mtime),
         )
     elif meta:
-        upsert_session(conn, meta)
+        session_id = upsert_session(conn, meta)
 
     lines_read = 0
     with path.open("rb") as handle:
@@ -189,8 +189,7 @@ def process_session_file(
             payload_type = payload.get("type")
 
             if top_type == "session_meta":
-                session_id = payload.get("id") or session_id
-                upsert_session_from_payload(conn, path, payload, stat.st_mtime)
+                session_id = upsert_session_from_payload(conn, path, payload, stat.st_mtime)
                 continue
 
             if not session_id:
@@ -266,8 +265,55 @@ def process_session_file(
     return lines_read
 
 
-def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> None:
+def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> str:
     """Keep the best-known session metadata as state and rollout records converge."""
+    source_path = str(meta.path)
+    project = optional_text(meta.project)
+    title = optional_text(meta.title)
+    task_type = classify_task(title)
+    model = optional_text(meta.model)
+    model_provider = optional_text(meta.model_provider)
+    cli_version = optional_text(meta.cli_version)
+    source = optional_text(meta.source)
+    reasoning_effort = optional_text(meta.reasoning_effort)
+
+    by_path = conn.execute("SELECT id FROM sessions WHERE source_path = ?", (source_path,)).fetchone()
+    if by_path:
+        canonical_id = str(by_path["id"])
+        conn.execute(
+            """
+            UPDATE sessions
+            SET started_at = COALESCE(?, started_at),
+                updated_at = COALESCE(?, updated_at),
+                project = COALESCE(?, project),
+                title = COALESCE(?, title),
+                task_type = CASE WHEN ? IS NOT NULL THEN ? ELSE task_type END,
+                model = COALESCE(?, model),
+                model_provider = COALESCE(?, model_provider),
+                cli_version = COALESCE(?, cli_version),
+                source = COALESCE(?, source),
+                reasoning_effort = COALESCE(?, reasoning_effort),
+                state_tokens = MAX(?, state_tokens)
+            WHERE id = ?
+            """,
+            (
+                meta.created_at,
+                meta.updated_at,
+                project,
+                title,
+                title,
+                task_type,
+                model,
+                model_provider,
+                cli_version,
+                source,
+                reasoning_effort,
+                meta.tokens_used,
+                canonical_id,
+            ),
+        )
+        return canonical_id
+
     conn.execute(
         """
         INSERT INTO sessions(
@@ -286,24 +332,29 @@ def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> None:
             cli_version = COALESCE(excluded.cli_version, sessions.cli_version),
             source = COALESCE(excluded.source, sessions.source),
             reasoning_effort = COALESCE(excluded.reasoning_effort, sessions.reasoning_effort),
+            task_type = CASE
+                WHEN excluded.title IS NOT NULL THEN excluded.task_type
+                ELSE sessions.task_type
+            END,
             state_tokens = MAX(excluded.state_tokens, sessions.state_tokens)
         """,
         (
             meta.id,
-            str(meta.path),
+            source_path,
             meta.created_at,
             meta.updated_at,
-            meta.project,
-            meta.title,
-            classify_task(meta.title),
-            meta.model,
-            meta.model_provider,
-            meta.cli_version,
-            meta.source,
-            meta.reasoning_effort,
+            project,
+            title,
+            task_type,
+            model,
+            model_provider,
+            cli_version,
+            source,
+            reasoning_effort,
             meta.tokens_used,
         ),
     )
+    return meta.id
 
 
 def upsert_session_from_payload(
@@ -311,10 +362,10 @@ def upsert_session_from_payload(
     path: Path,
     payload: dict[str, Any],
     fallback_updated_at: float,
-) -> None:
+) -> str:
     """Create a session from rollout metadata when the state database is unavailable."""
     session_id = str(payload.get("id") or guess_session_id(path))
-    upsert_session(
+    return upsert_session(
         conn,
         ThreadMeta(
             id=session_id,
@@ -662,6 +713,13 @@ def text_value(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def optional_text(value: Any) -> str | None:
+    """Store optional Codex metadata as SQLite-compatible text."""
+    if value is None:
+        return None
+    return text_value(value)
 
 
 def shell_output(payload: dict[str, Any]) -> str:

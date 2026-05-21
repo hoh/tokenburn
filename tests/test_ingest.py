@@ -14,6 +14,7 @@ from tokenburn.reports import snapshot
 
 
 SESSION_ID = "019e41b9-9325-77d2-a3d4-df0800f7700e"
+ROLLOUT_META_ID = "019e41b9-9325-77d2-a3d4-df0800f7700f"
 
 
 def test_ingests_jsonl_incrementally(tmp_path: Path) -> None:
@@ -85,6 +86,87 @@ def test_state_db_metadata_supplies_session_totals_and_task_type(tmp_path: Path)
     assert data["totals"]["total_tokens"] == 999
     assert data["models"][0]["name"] == "gpt-test"
     assert data["task_types"][0]["name"] == "debugging"
+
+
+def test_state_db_and_rollout_session_ids_can_differ(tmp_path: Path) -> None:
+    """Merge Codex thread metadata with rollout metadata even when ids diverge."""
+    codex_home = tmp_path / "codex"
+    rollout = rollout_path(codex_home)
+    rows = base_events(total_tokens=120)
+    payload = rows[0]["payload"]
+    assert isinstance(payload, dict)
+    payload["id"] = ROLLOUT_META_ID
+    write_jsonl(rollout, rows)
+    create_state_db(codex_home / "state_5.sqlite", rollout)
+
+    cache = tmp_path / "cache.sqlite"
+    ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert data["totals"]["sessions"] == 1
+    assert data["totals"]["total_tokens"] == 999
+    assert data["totals"]["tool_calls"] == 1
+
+    conn = sqlite3.connect(cache)
+    conn.row_factory = sqlite3.Row
+    try:
+        sessions = conn.execute("SELECT id, source_path FROM sessions").fetchall()
+    finally:
+        conn.close()
+    assert [row["id"] for row in sessions] == [SESSION_ID]
+    assert sessions[0]["source_path"] == str(rollout)
+
+
+def test_late_state_db_metadata_updates_existing_rollout_session(tmp_path: Path) -> None:
+    """Enrich an already-ingested rollout without duplicating the session row."""
+    codex_home = tmp_path / "codex"
+    rollout = rollout_path(codex_home)
+    rows = base_events(total_tokens=120)
+    payload = rows[0]["payload"]
+    assert isinstance(payload, dict)
+    payload["id"] = ROLLOUT_META_ID
+    write_jsonl(rollout, rows)
+    cache = tmp_path / "cache.sqlite"
+
+    ingest(cache, codex_home=codex_home)
+    create_state_db(codex_home / "state_5.sqlite", rollout)
+    ingest(cache, codex_home=codex_home)
+    data = snapshot(cache, "all")
+
+    assert data["totals"]["sessions"] == 1
+    assert data["totals"]["total_tokens"] == 999
+    assert data["task_types"][0]["name"] == "debugging"
+
+    conn = sqlite3.connect(cache)
+    conn.row_factory = sqlite3.Row
+    try:
+        sessions = conn.execute("SELECT id, title FROM sessions").fetchall()
+    finally:
+        conn.close()
+    assert [row["id"] for row in sessions] == [SESSION_ID]
+    assert sessions[0]["title"] == "Fix failing tests"
+
+
+def test_structured_session_source_is_stored_as_text(tmp_path: Path) -> None:
+    """Accept newer Codex metadata where source describes subagent provenance."""
+    codex_home = tmp_path / "codex"
+    rollout = rollout_path(codex_home)
+    rows = base_events(total_tokens=120)
+    payload = rows[0]["payload"]
+    assert isinstance(payload, dict)
+    payload["source"] = {"subagent": "review"}
+    write_jsonl(rollout, rows)
+    cache = tmp_path / "cache.sqlite"
+
+    ingest(cache, codex_home=codex_home)
+
+    conn = sqlite3.connect(cache)
+    conn.row_factory = sqlite3.Row
+    try:
+        session = conn.execute("SELECT source FROM sessions").fetchone()
+    finally:
+        conn.close()
+    assert session["source"] == '{"subagent": "review"}'
 
 
 def test_cli_json_report(tmp_path: Path) -> None:
