@@ -27,6 +27,11 @@ from .storage import open_cache, reset_file
 ROLLUP_ID = re.compile(
     r"rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$"
 )
+SYNTHETIC_TOOL_EVENTS = {
+    "patch_apply_end": ("apply_patch", "custom"),
+    "web_search_end": ("web_search", "function"),
+    "view_image_tool_call": ("view_image", "function"),
+}
 
 
 @dataclass(frozen=True)
@@ -234,16 +239,12 @@ def process_session_file(
                 update_tool_output(conn, session_id, str(payload.get("call_id")), kind, payload.get("output"))
             elif payload_type == "exec_command_end":
                 record_shell_end(conn, session_id, path, payload, event_ts)
-            elif payload_type == "patch_apply_end":
-                call_id = str(payload.get("call_id") or f"{line_no}:apply_patch")
-                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, "apply_patch", "custom", "")
-                update_tool_output(conn, session_id, call_id, "custom", payload.get("stdout") or payload.get("stderr"))
-            elif payload_type == "web_search_end":
-                call_id = str(payload.get("call_id") or f"{line_no}:web_search")
-                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, "web_search", "function", "")
-            elif payload_type == "view_image_tool_call":
-                call_id = str(payload.get("call_id") or f"{line_no}:view_image")
-                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, "view_image", "function", "")
+            elif payload_type in SYNTHETIC_TOOL_EVENTS:
+                name, kind = SYNTHETIC_TOOL_EVENTS[payload_type]
+                call_id = str(payload.get("call_id") or f"{line_no}:{name}")
+                record_tool_call(conn, session_id, turn_id, path, event_ts, call_id, name, kind, "")
+                if payload_type == "patch_apply_end":
+                    update_tool_output(conn, session_id, call_id, kind, payload.get("stdout") or payload.get("stderr"))
 
     conn.execute(
         """
@@ -803,21 +804,24 @@ def command_from_arguments(raw_input: Any) -> str | None:
         parsed = raw_input
     else:
         return None
-    command = parsed.get("cmd") or parsed.get("command")
-    if isinstance(command, list):
-        return " ".join(map(str, command))
-    return command if isinstance(command, str) else None
+    return command_text(parsed.get("cmd") or parsed.get("command"))
 
 
 def command_from_end_event(payload: dict[str, Any]) -> str | None:
     """Prefer Codex's parsed command when explaining completed shell commands."""
     parsed_cmd = payload.get("parsed_cmd") or []
-    if parsed_cmd and isinstance(parsed_cmd[0], dict) and parsed_cmd[0].get("cmd"):
-        return str(parsed_cmd[0]["cmd"])
-    command = payload.get("command")
-    if isinstance(command, list):
-        return " ".join(map(str, command))
-    return command if isinstance(command, str) else None
+    if parsed_cmd and isinstance(parsed_cmd[0], dict):
+        command = command_text(parsed_cmd[0].get("cmd"))
+        if command:
+            return command
+    return command_text(payload.get("command"))
+
+
+def command_text(value: Any) -> str | None:
+    """Normalize Codex command payload values to display text."""
+    if isinstance(value, list):
+        return " ".join(map(str, value))
+    return value if isinstance(value, str) else None
 
 
 def command_head(command: str | None) -> str | None:
