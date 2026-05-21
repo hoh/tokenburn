@@ -491,28 +491,16 @@ def record_token_count(
 
 def previous_token_totals(conn: sqlite3.Connection, session_id: str, turn_id: str | None) -> dict[str, int]:
     """Anchor each token snapshot to the prior one for stable incremental totals."""
-    if turn_id is None:
-        row = conn.execute(
-            """
-            SELECT input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens
-            FROM token_events
-            WHERE session_id = ? AND turn_id IS NULL
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (session_id,),
-        ).fetchone()
-    else:
-        row = conn.execute(
-            """
-            SELECT input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens
-            FROM token_events
-            WHERE session_id = ? AND turn_id = ?
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (session_id, turn_id),
-        ).fetchone()
+    row = conn.execute(
+        """
+        SELECT input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens
+        FROM token_events
+        WHERE session_id = ? AND ((? IS NULL AND turn_id IS NULL) OR turn_id = ?)
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (session_id, turn_id, turn_id),
+    ).fetchone()
     return dict(row) if row else {}
 
 
@@ -761,7 +749,7 @@ def shell_failure_reason(command: str | None, status: Any, exit_code: Any, outpu
         return "missing path"
     if "database is busy" in text or "database is locked" in text:
         return "locked resource"
-    if "nix " in command_text or "nix-" in command_text:
+    if head in {"nix", "nix-env", "nixos-rebuild"} or "nix " in command_text or "nix-" in command_text:
         return "nix command failed"
     if head in {"which", "command"} or "command -v" in command_text:
         return "missing command"
@@ -781,8 +769,6 @@ def shell_failure_reason(command: str | None, status: Any, exit_code: Any, outpu
         return "tests failed"
     if head in {"ruff", "mypy", "eslint"}:
         return "lint or typecheck failed"
-    if head in {"nix", "nix-env", "nixos-rebuild"}:
-        return "nix command failed"
     if head in {"npm", "npx", "node", "python", "python3"}:
         return "runtime or script error"
     return f"exit {code}"
