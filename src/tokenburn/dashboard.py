@@ -211,12 +211,11 @@ def renderables(data: dict[str, Any], view: str = "overview") -> dict[str, Any]:
         "summary": summary_panel(data),
     }
     for widget_id, title, data_key, border, bar in SESSION_PANELS:
-        parts[widget_id] = list_panel(title, data[data_key], count_name="sessions", border=border, bar=bar)
+        parts[widget_id] = list_panel(title, data[data_key], border=border, bar=bar)
     for widget_id, title, data_key, border, bar, failure_colored in ACTIVITY_PANELS:
         parts[widget_id] = activity_panel(
             title,
             data[data_key],
-            value_key="calls",
             border=border,
             bar=bar,
             failure_colored=failure_colored,
@@ -279,7 +278,6 @@ def list_panel(
     title: str,
     rows: list[dict[str, Any]],
     *,
-    count_name: str,
     border: str,
     bar: str,
 ) -> Panel:
@@ -293,7 +291,7 @@ def list_panel(
     table.add_column("out", justify="right", style="green")
     table.add_column("price", justify="right", style="yellow")
     table.add_column("duration", justify="right", style="magenta")
-    table.add_column(count_name, justify="right")
+    table.add_column("sessions", justify="right")
     max_value = max((int(row.get("tokens") or 0) for row in rows), default=0)
     for row in rows:
         value = int(row.get("tokens") or 0)
@@ -303,7 +301,7 @@ def list_panel(
             fmt(row.get("output_tokens") or 0),
             usd(row.get("estimated_total_usd") or 0),
             duration(row.get("duration_ms") or 0),
-            fmt(row.get(count_name) or 0),
+            fmt(row.get("sessions") or 0),
         )
     return panel(table, border, title)
 
@@ -312,7 +310,6 @@ def activity_panel(
     title: str,
     rows: list[dict[str, Any]],
     *,
-    value_key: str,
     border: str,
     bar: str,
     failure_colored: bool = False,
@@ -323,11 +320,11 @@ def activity_panel(
 
     table = Table(box=None, expand=True, padding=(0, 1))
     table.add_column("", ratio=3, overflow="ellipsis")
-    table.add_column(value_key, justify="right")
+    table.add_column("calls", justify="right")
     table.add_column("out est", justify="right", style="cyan")
-    max_value = max((int(row.get(value_key) or 0) for row in rows), default=0)
+    max_value = max((int(row.get("calls") or 0) for row in rows), default=0)
     for row in rows:
-        value = int(row.get(value_key) or 0)
+        value = int(row.get("calls") or 0)
         row_style = failure_style(row) if failure_colored else bar
         table.add_row(
             label_with_bar(
@@ -373,7 +370,7 @@ def failure_commands_panel(rows: list[dict[str, Any]]) -> Panel:
     table.add_column("reason", ratio=3, overflow="ellipsis")
     table.add_column("fail", justify="right", style="bright_red")
     table.add_column("exit", justify="right")
-    max_value = max_failures(rows)
+    max_value = max((int(row.get("failures") or 0) for row in rows), default=0)
     for row in rows:
         table.add_row(
             label_with_bar(str(row["command"]), int(row["failures"] or 0), max_value, "bright_red"),
@@ -411,11 +408,6 @@ def failure_details_panel(rows: list[dict[str, Any]]) -> Panel:
 def empty_panel(title: str, message: str, border: str) -> Panel:
     """Keep empty states readable instead of forcing them through dense tables."""
     return panel(Text(message, style="dim"), border, title)
-
-
-def max_failures(rows: list[dict[str, Any]]) -> int:
-    """Scale failure bars against the period's worst offender."""
-    return max((int(row.get("failures") or 0) for row in rows), default=0)
 
 
 def one_line(value: Any) -> str:
