@@ -12,9 +12,6 @@ from pathlib import Path
 
 
 SCHEMA = """
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS file_state (
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -113,11 +110,18 @@ CREATE TABLE IF NOT EXISTS shell_commands (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at);
 CREATE INDEX IF NOT EXISTS idx_token_events_ts ON token_events(ts);
+CREATE INDEX IF NOT EXISTS idx_token_events_session_turn ON token_events(session_id, turn_id, id);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_name ON tool_calls(name);
 CREATE INDEX IF NOT EXISTS idx_shell_commands_head ON shell_commands(command_head);
 """
 
 CACHE_VERSION = 5
+RUNTIME_INDEXES = {
+    "idx_token_events_session_turn": (
+        "CREATE INDEX IF NOT EXISTS idx_token_events_session_turn "
+        "ON token_events(session_id, turn_id, id)"
+    ),
+}
 
 
 def open_cache(path: Path) -> sqlite3.Connection:
@@ -126,12 +130,29 @@ def open_cache(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA temp_store = MEMORY")
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version != CACHE_VERSION:
+    needs_version_write = version != CACHE_VERSION
+    if needs_version_write:
         drop_cache(conn)
-    conn.executescript(SCHEMA)
-    conn.execute(f"PRAGMA user_version = {CACHE_VERSION}")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA)
+        conn.execute(f"PRAGMA user_version = {CACHE_VERSION}")
+    else:
+        ensure_runtime_indexes(conn)
     return conn
+
+
+def ensure_runtime_indexes(conn: sqlite3.Connection) -> None:
+    """Install additive indexes without opening a write transaction every refresh."""
+    for name, statement in RUNTIME_INDEXES.items():
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+            (name,),
+        ).fetchone()
+        if not exists:
+            conn.execute(statement)
 
 
 def drop_cache(conn: sqlite3.Connection) -> None:
