@@ -16,6 +16,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,7 @@ def process_session_file(
         session_id = upsert_session(conn, meta)
 
     lines_read = 0
+    token_totals: dict[tuple[str, str | None], dict[str, int]] = {}
     with path.open("rb") as handle:
         handle.seek(offset)
         for raw in handle:
@@ -225,7 +227,16 @@ def process_session_file(
             elif payload_type == "agent_message":
                 update_last_message_chars(conn, session_id, payload.get("message"))
             elif payload_type == "token_count":
-                record_token_count(conn, session_id, turn_id, path, line_no, event_ts, payload.get("info"))
+                record_token_count(
+                    conn,
+                    session_id,
+                    turn_id,
+                    path,
+                    line_no,
+                    event_ts,
+                    payload.get("info"),
+                    token_totals,
+                )
             elif payload_type in {"function_call", "custom_tool_call"}:
                 name = str(payload.get("name") or "unknown")
                 call_id = str(payload.get("call_id") or f"{line_no}:{name}")
@@ -271,16 +282,33 @@ def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> str:
     source_path = str(meta.path)
     project = optional_text(meta.project)
     title = optional_text(meta.title)
-    task_type = classify_task(title)
     model = optional_text(meta.model)
     model_provider = optional_text(meta.model_provider)
     cli_version = optional_text(meta.cli_version)
     source = optional_text(meta.source)
     reasoning_effort = optional_text(meta.reasoning_effort)
 
-    by_path = conn.execute("SELECT id FROM sessions WHERE source_path = ?", (source_path,)).fetchone()
+    by_path = conn.execute("SELECT * FROM sessions WHERE source_path = ?", (source_path,)).fetchone()
     if by_path:
         canonical_id = str(by_path["id"])
+        title_changed = title is not None and title != by_path["title"]
+        task_type = classify_task(title) if title_changed else by_path["task_type"]
+        next_values = {
+            "started_at": coalesce(meta.created_at, by_path["started_at"]),
+            "updated_at": coalesce(meta.updated_at, by_path["updated_at"]),
+            "project": coalesce(project, by_path["project"]),
+            "title": coalesce(title, by_path["title"]),
+            "task_type": task_type,
+            "model": coalesce(model, by_path["model"]),
+            "model_provider": coalesce(model_provider, by_path["model_provider"]),
+            "cli_version": coalesce(cli_version, by_path["cli_version"]),
+            "source": coalesce(source, by_path["source"]),
+            "reasoning_effort": coalesce(reasoning_effort, by_path["reasoning_effort"]),
+            "state_tokens": max(meta.tokens_used, int(by_path["state_tokens"] or 0)),
+        }
+        if session_matches(by_path, next_values):
+            return canonical_id
+
         conn.execute(
             """
             UPDATE sessions
@@ -303,7 +331,7 @@ def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> str:
                 project,
                 title,
                 title,
-                task_type,
+                next_values["task_type"],
                 model,
                 model_provider,
                 cli_version,
@@ -315,6 +343,7 @@ def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> str:
         )
         return canonical_id
 
+    task_type = classify_task(title)
     conn.execute(
         """
         INSERT INTO sessions(
@@ -356,6 +385,16 @@ def upsert_session(conn: sqlite3.Connection, meta: ThreadMeta) -> str:
         ),
     )
     return meta.id
+
+
+def coalesce(value: Any, fallback: Any) -> Any:
+    """Mirror SQLite's COALESCE so unchanged metadata can skip a write."""
+    return fallback if value is None else value
+
+
+def session_matches(row: sqlite3.Row, values: dict[str, Any]) -> bool:
+    """Tell warm refreshes when state metadata would leave a row unchanged."""
+    return all(row[key] == value for key, value in values.items())
 
 
 def upsert_session_from_payload(
@@ -445,6 +484,7 @@ def record_token_count(
     line_no: int,
     ts: float | None,
     info: dict[str, Any] | None,
+    token_totals: dict[tuple[str, str | None], dict[str, int]] | None = None,
 ) -> None:
     """Store token deltas so repeated Codex snapshots do not overcount usage."""
     if not info:
@@ -457,7 +497,10 @@ def record_token_count(
         "reasoning_output_tokens": int(totals.get("reasoning_output_tokens") or 0),
         "total_tokens": int(totals.get("total_tokens") or 0),
     }
-    previous = previous_token_totals(conn, session_id, turn_id)
+    token_key = (session_id, turn_id)
+    previous = token_totals.get(token_key) if token_totals is not None else None
+    if previous is None:
+        previous = previous_token_totals(conn, session_id, turn_id)
     delta = {key: max(0, value - previous.get(key, 0)) for key, value in current.items()}
     conn.execute(
         """
@@ -487,6 +530,8 @@ def record_token_count(
             delta["total_tokens"],
         ),
     )
+    if token_totals is not None:
+        token_totals[token_key] = current
 
 
 def previous_token_totals(conn: sqlite3.Connection, session_id: str, turn_id: str | None) -> dict[str, int]:
@@ -529,7 +574,6 @@ def record_tool_call(
         """,
         (session_id, call_id, str(path), turn_id, ts, name, kind, "started", text_len(raw_input)),
     )
-    refresh_task_type(conn, session_id)
 
 
 def update_tool_output(
@@ -810,6 +854,7 @@ def command_text(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+@lru_cache(maxsize=8192)
 def command_head(command: str | None) -> str | None:
     """Group commands by executable so the dashboard reveals repeated patterns."""
     if not command:
